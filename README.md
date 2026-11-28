@@ -21,13 +21,15 @@ Evolved from the JS/Three.js prototype (`glairlyyy/spiker`).
    ```
    เปิด Godot 4.4 (.NET) → กด **Import** → เลือกไฟล์ `spiker-godot/godot/project.godot` → กด **Run (F5)**.
 
-## M1 Controls (Interactive Court & Ball Physics Testbed)
+## M2 Controls (4v4 Physics Rally POC)
 
-- **`1`** — Test Float Serve (low spin, moderate speed)
-- **`2`** — Test High Set (in-system set toward left wing)
-- **`3`** — Test Spike (high-speed cross-court spike with Error Cone)
-- **`Space`** — Reset ball
-- **`T`** — Toggle debug trajectory line
+- **`Space`** — Start serve / next rally
+- **`1`** — Matchup: **Medium vs Medium**
+- **`2`** — Matchup: **High vs High**
+- **`3`** — Matchup: **Medium vs High** (default)
+- **`C`** — Cycle Team A's 4th Flex Role (`Balanced: 2 WS` / `TwinTowers: 2 MB` / `TwinSetter: 2 S`)
+- **`S`** — Toggle Slow-Mo (`0.35x` / `1.0x`)
+- **`T`** — Toggle debug trajectory arc & landing ring
 
 ## CLI Commands (Build & Test)
 
