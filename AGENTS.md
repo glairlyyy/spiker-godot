@@ -1,0 +1,20 @@
+# Spite & Spike (Godot 4) — Agent Instructions
+
+## Hard Rules (Non-Negotiable)
+
+1. **Dynamic & Data-Driven — Strictly NO Hardcoding:**
+   - Never scatter magic numbers (e.g. `0.85f`, `4.2f`, `72f`) inline inside logic or formation methods.
+   - Never hardcode roster indices (e.g. `playerIndex == 2` or `roster[0]`). Always resolve players dynamically by `Role`, role ordinal, or live court position.
+   - Express spatial court positions as **normalized ratios (`0..1`) relative to `CourtSpec`** (`HalfWidth`, `HalfLength`, `NetHeight`, `AttackLineDistance`) so resizing the court scales everything automatically.
+   - Keep all gameplay, AI, and physics tuning parameters in centralized, serializable config records (`FormationConfig`, `MatchTuning`, `PhysicsTuning`, etc.) so they can be tweaked or loaded from JSON without editing logic.
+2. **Summarize & Ask First:**
+   - Before implementing any new milestone or structural change, summarize the plan concisely and wait for the owner's confirmation.
+3. **Pure Core Architecture:**
+   - `src/Spiker.Core/` must have **zero `Godot.*` dependencies** (portable to any C# engine or server).
+   - `godot/` (`Spiker.Godot`) only handles 3D rendering, Godot Physics, input, and HUD; all rules, stats, trajectory math, and AI decisions live in `Spiker.Core`.
+4. **Build & Test Gate:**
+   - Every commit must pass `dotnet build Spiker.sln` (0 warnings, 0 errors) and `dotnet test tests/Spiker.Core.Tests/Spiker.Core.Tests.csproj`.
+5. **Single-Layer Stats:**
+   - Use the 5 Body Stats (`Strength`, `Agility`, `Endurance`, `Flexibility`, `Wit`) + 2 Match Bars (`Stamina`, `Morale`) directly. Do not reintroduce a legacy `power/def/speed/jump` indirection layer or a separate `HP` bar.
+6. **Grounded Tactics & Rare Elements:**
+   - Advanced volleyball tactics (1st-Tempo Quick, Pipe, Jump Topspin Serve, tight Read Block) must remain physically demanding and earned via stats/positioning so Element skills feel rare and impactful.

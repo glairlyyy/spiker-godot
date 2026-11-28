@@ -33,11 +33,12 @@ public class TeamAndRallyTests
     [Fact]
     public void TwinSetter_PicksSecondSetterWhenFirstSetterPasses()
     {
+        var court = CourtSpec.Default4v4;
         var team = TeamPresets.CreateHigh(CourtSide.TeamA, TeamComp.TwinSetter);
-        var positions = Formations.GetBasePositions(team, CourtSpec.Default4v4);
+        var positions = Formations.GetBasePositions(team, court);
 
         // Index 0 is S1, index 3 is S2
-        int chosenSetter = RallyBrain.PickSetter(team, positions, passerIndex: 0);
+        int chosenSetter = RallyBrain.PickSetter(team, positions, passerIndex: 0, court);
         Assert.Equal(3, chosenSetter);
         Assert.Equal(Role.Setter, team.Roster[chosenSetter].Role);
     }
@@ -78,16 +79,33 @@ public class TeamAndRallyTests
     }
 
     [Fact]
-    public void Formations_KeepAllPlayersInsideOwnHalf()
+    public void Formations_ScaleDynamicallyAcrossDifferentCourtSizes()
     {
-        var court = CourtSpec.Default4v4;
-        foreach (TeamComp comp in Enum.GetValues<TeamComp>())
+        var courts = new[]
         {
-            var posA = Formations.GetBasePositions(TeamPresets.CreateMedium(CourtSide.TeamA, comp), court);
-            var posB = Formations.GetBasePositions(TeamPresets.CreateMedium(CourtSide.TeamB, comp), court);
+            new CourtSpec(Width: 6f, Length: 12f),
+            CourtSpec.Default4v4,
+            new CourtSpec(Width: 9f, Length: 18f)
+        };
 
-            Assert.All(posA, p => Assert.True(p.Z < 0f && court.IsInBounds(p)));
-            Assert.All(posB, p => Assert.True(p.Z > 0f && court.IsInBounds(p)));
+        foreach (var court in courts)
+        {
+            foreach (TeamComp comp in Enum.GetValues<TeamComp>())
+            {
+                var teamA = TeamPresets.CreateMedium(CourtSide.TeamA, comp);
+                var teamB = TeamPresets.CreateMedium(CourtSide.TeamB, comp);
+                var posA = Formations.GetBasePositions(teamA, court);
+                var posB = Formations.GetBasePositions(teamB, court);
+
+                Assert.All(posA, p => Assert.True(p.Z < 0f && court.IsInBounds(p)));
+                Assert.All(posB, p => Assert.True(p.Z > 0f && court.IsInBounds(p)));
+
+                for (int i = 0; i < 4; i++)
+                {
+                    Assert.True(court.IsInBounds(Formations.AttackSpot(teamA, i, court)));
+                    Assert.True(court.IsInBounds(Formations.AttackSpot(teamB, i, court)));
+                }
+            }
         }
     }
 }

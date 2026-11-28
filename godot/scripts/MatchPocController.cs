@@ -181,8 +181,9 @@ public partial class MatchPocController : Node3D
         ResetTeamPositions(_teamB, _agentsB);
 
         var servingTeam = _servingSide == CourtSide.TeamA ? _teamA : _teamB;
-        var server = servingTeam.Roster[2]; // WS1 serves
-        var from = new Vec3(0.6f * (int)_servingSide, 2.35f, (int)_servingSide * (_spec.HalfLength + 0.25f));
+        int serverIdx = RallyBrain.PickServer(servingTeam, _scoreA + _scoreB);
+        var server = servingTeam.Roster[serverIdx];
+        var from = new Vec3(0.15f * _spec.HalfWidth * (int)_servingSide, _spec.NetHeight, (int)_servingSide * (_spec.HalfLength + _spec.BallRadius * 2.5f));
         var vel = RallyBrain.ComputeServe(server, _servingSide, _spec, _rng);
 
         _ball.Launch(from.ToGodot(), vel.ToGodot());
@@ -268,11 +269,11 @@ public partial class MatchPocController : Node3D
             _touchCooldown = 0.22f;
 
             var passPred = BallTrajectory.PredictLanding(ballPos.ToCore(), passVel, targetY: 2.0f, gravity: _spec.Gravity);
-            var setSpot = passPred?.Position ?? Formations.SetterTargetZone(_activeSide);
-            bool inSystem = RallyBrain.IsInSystem(setSpot, _activeSide);
+            var setSpot = passPred?.Position ?? Formations.SetterTargetZone(_activeSide, _spec);
+            bool inSystem = RallyBrain.IsInSystem(setSpot, _activeSide, _spec);
 
             var positions = agents.Select(a => a.GlobalPosition.ToCore()).ToList();
-            _setterIdx = RallyBrain.PickSetter(team, positions, _passerIdx);
+            _setterIdx = RallyBrain.PickSetter(team, positions, _passerIdx, _spec);
             agents[_setterIdx].SetMoveTarget(setSpot.ToGodot(), applyReactionDelay: true);
 
             // Pre-select attacker & move them toward approach spot
