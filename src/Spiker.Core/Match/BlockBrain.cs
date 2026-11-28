@@ -33,6 +33,7 @@ public sealed record BlockTuning(
     float SoftTouchTopZoneRatio = 0.25f,
     float ToolEdgeZoneRatio = 0.22f,
     float WingBlockThresholdWidthRatio = 0.30f,
+    float CommitFakePenaltySec = 0.36f,
     float MaxBlockersPerAttack = 2
 )
 {
@@ -42,19 +43,15 @@ public sealed record BlockTuning(
 public readonly record struct BlockAssignment(
     int PlayerIndex,
     Vec3 TargetSpot,
-    bool ApplyReactionDelay
+    bool ApplyReactionDelay,
+    float ExtraReactionDelaySec = 0f
 );
 
 /// <summary>
-/// Pure C# blocker positioning, Read/Commit scheduling, Block Coverage, and 3D hand-zone classification.
+/// Pure C# blocker positioning, Read/Commit scheduling (with real fake-out penalty), Block Coverage, and 3D hand-zone classification.
 /// </summary>
 public static class BlockBrain
 {
-    /// <summary>
-    /// Plans which defenders move to the net to block an attack at <paramref name="attackSpot"/>.
-    /// - During commit phase (before set): only MBs with BlockOrder.Commit move early to center.
-    /// - During read phase (after set): eligible MBs + nearest Wing (on wing attacks) sprint to intercept.
-    /// </summary>
     public static List<BlockAssignment> PlanBlocks(
         TeamDef defendingTeam,
         IReadOnlyList<Vec3> positions,
@@ -91,11 +88,10 @@ public static class BlockBrain
         }
 
         bool isWingAttack = MathF.Abs(clampedX) >= court.HalfWidth * cfg.WingBlockThresholdWidthRatio;
-        var candidates = new List<(int Index, float Eta, int Priority)>();
+        var candidates = new List<(int Index, float Eta, int Priority, float FakePenalty)>();
 
         for (int i = 0; i < defendingTeam.Roster.Count; i++)
         {
-            // FIVB rule: Back-Row players are NOT allowed to block at the net!
             if (!Front(i)) continue;
 
             var p = defendingTeam.Roster[i];
@@ -104,20 +100,24 @@ public static class BlockBrain
             if (p.Role == Role.Setter && !isWingAttack && isFrontRow == null)
                 continue;
 
+            // Real Commit risk: if MB committed to the middle and the setter went outside, they suffer a fake-out freeze penalty!
+            float fakePenalty = (p.Role == Role.MiddleBlocker && mbOrder == BlockOrder.Commit && isWingAttack)
+                ? cfg.CommitFakePenaltySec
+                : 0f;
+
             var prof = p.Stats.ToPhysicalProfile();
             float dx = clampedX - positions[i].X;
             float dz = blockZ - positions[i].Z;
             float dist = MathF.Sqrt(dx * dx + dz * dz);
-            float eta = prof.ReactionDelaySec + dist / prof.MaxRunSpeed;
+            float eta = prof.ReactionDelaySec + fakePenalty + dist / prof.MaxRunSpeed;
 
             int priority = p.Role == Role.MiddleBlocker ? 0
                          : p.Role == Role.WingSpiker ? 1
                          : 2;
 
-            candidates.Add((i, eta, priority));
+            candidates.Add((i, eta, priority, fakePenalty));
         }
 
-        // Sort by priority (MBs first, then nearest wing), breaking ties by ETA
         candidates.Sort((a, b) =>
         {
             int pCmp = a.Priority.CompareTo(b.Priority);
@@ -131,12 +131,12 @@ public static class BlockBrain
             float seamShift = 0f;
             if (k == 1)
             {
-                // Close the seam on the inside (toward court center) of the lead blocker
                 float insideDir = clampedX >= 0f ? -1f : 1f;
                 seamShift = insideDir * cfg.DoubleBlockSeamOffsetMeters;
             }
             float targetX = System.Math.Clamp(clampedX + seamShift, -court.HalfWidth * 0.88f, court.HalfWidth * 0.88f);
-            result.Add(new BlockAssignment(idx, new Vec3(targetX, 0f, blockZ), ApplyReactionDelay: true));
+            bool needsReaction = !(defendingTeam.Roster[idx].Role == Role.MiddleBlocker && mbOrder == BlockOrder.Commit && !isWingAttack);
+            result.Add(new BlockAssignment(idx, new Vec3(targetX, 0f, blockZ), ApplyReactionDelay: needsReaction, ExtraReactionDelaySec: candidates[k].FakePenalty));
         }
 
         return result;

@@ -185,28 +185,36 @@ public static class RallyBrain
         var setter = team.Roster[setterIndex];
         bool setterIsReal = setter.Role == Role.Setter;
 
-        // 1. Try Front-Row 1st-Tempo Quick (grounded difficulty: In-System + high Setter Wit + high MB Agility)
+        // 1. Try Front-Row 1st-Tempo Quick (In-System + Setter Wit + MB Agility + combined Quick Habit)
         if (inSystem && setterIsReal && setter.Stats.Wit >= cfg.QuickMinSetterWit)
         {
             var quickMiddles = frontCandidates
                 .Where(i => team.Roster[i].Role == Role.MiddleBlocker && team.Roster[i].Stats.Agility >= cfg.QuickMinMiddleAgility)
                 .ToList();
 
-            if (quickMiddles.Count > 0 && rng.NextDouble() < cfg.QuickPickChance)
+            if (quickMiddles.Count > 0)
             {
                 int mbIdx = quickMiddles[rng.Next(quickMiddles.Count)];
-                return (mbIdx, AttackTempo.FirstQuick);
+                float quickHabit = (setter.Habits.Quick + team.Roster[mbIdx].Habits.Quick) * 0.5f;
+                if (rng.NextDouble() < cfg.QuickPickChance * MathF.Max(0.25f, quickHabit))
+                    return (mbIdx, AttackTempo.FirstQuick);
             }
         }
 
-        // 2. Try Back-Row Pipe (legal 3m attack when In-System + skilled Setter, or when no Front-Row attacker is free)
-        if (backCandidates.Count > 0 && (frontCandidates.Count == 0 || (inSystem && setterIsReal && setter.Stats.Wit >= cfg.PipeMinSetterWit && rng.NextDouble() < cfg.PipePickChance)))
+        // 2. Try Back-Row Pipe (legal 3m attack scaled by Pipe Habit, or forced when no Front-Row attacker is free)
+        if (backCandidates.Count > 0)
         {
             var backWings = backCandidates.Where(i => team.Roster[i].Role == Role.WingSpiker).ToList();
             int pipeIdx = backWings.Count > 0
                 ? backWings[rng.Next(backWings.Count)]
                 : backCandidates[rng.Next(backCandidates.Count)];
-            return (pipeIdx, AttackTempo.BackRowPipe);
+
+            float pipeHabit = (setter.Habits.Pipe + team.Roster[pipeIdx].Habits.Pipe) * 0.5f;
+            bool tryPipe = frontCandidates.Count == 0
+                || (inSystem && setterIsReal && setter.Stats.Wit >= cfg.PipeMinSetterWit && rng.NextDouble() < cfg.PipePickChance * MathF.Max(0.25f, pipeHabit));
+
+            if (tryPipe)
+                return (pipeIdx, AttackTempo.BackRowPipe);
         }
 
         // 3. Front-Row Wing / Attacker
@@ -295,7 +303,8 @@ public static class RallyBrain
         float targetNetY = court.NetHeight + (useJumpServe ? cfg.JumpServeNetClearanceMeters : cfg.FloatServeNetClearanceMeters);
         var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(from, aim, targetNetY, effGravity, prof.MaxServeSpeed);
 
-        float coneMult = useJumpServe ? cfg.ServeErrorConeMult * 1.15f : cfg.ServeErrorConeMult * 0.80f;
+        float habitMult = useJumpServe ? PlayerHabits.ErrorConeMultiplier(server.Habits.JumpServe) : 1.0f;
+        float coneMult = (useJumpServe ? cfg.ServeErrorConeMult * 1.15f : cfg.ServeErrorConeMult * 0.80f) * habitMult;
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * coneMult, rng);
         return new ShotResult(idealVel, actualVel, aim, flightMode, extraDown);
     }
@@ -342,9 +351,57 @@ public static class RallyBrain
         };
 
         var (idealVel, flightTime) = BallTrajectory.SolveForApexHeight(ballPos, contactTarget, apex, court.Gravity);
-        float coneMult = setter.Role == Role.Setter ? cfg.SetterErrorConeMult : cfg.EmergencySetterErrorConeMult;
+        float tempoHabit = tempo switch
+        {
+            AttackTempo.FirstQuick => setter.Habits.Quick,
+            AttackTempo.BackRowPipe => setter.Habits.Pipe,
+            _ => 0.7f
+        };
+        float coneMult = (setter.Role == Role.Setter ? cfg.SetterErrorConeMult : cfg.EmergencySetterErrorConeMult)
+            * PlayerHabits.ErrorConeMultiplier(tempoHabit);
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, setterProf.ErrorConeDeg * coneMult, rng);
         return (new ShotResult(idealVel, actualVel, contactTarget), contactTarget, flightTime);
+    }
+
+    /// <summary>
+    /// Reads live opponent blocker positions at the net and uses the attacker's Wit + Habits to choose
+    /// an open lane (Cross / Line) or a sneaky Tip over a heavy double block.
+    /// </summary>
+    public static SpikeAimOrder ChooseSmartSpikeAim(
+        PlayerDef attacker,
+        Vec3 contactPos,
+        IReadOnlyList<Vec3>? blockerPositions,
+        Random rng)
+    {
+        float witN = (PlayerStats.ClampStat(attacker.Stats.Wit) - PlayerStats.MinStat)
+            / (PlayerStats.MaxStat - PlayerStats.MinStat);
+
+        // Low-Wit or no blocker visibility falls back to natural Cross/Line preference
+        if (blockerPositions == null || blockerPositions.Count == 0 || rng.NextDouble() > (0.30f + 0.65f * witN))
+            return rng.NextDouble() < 0.70 ? SpikeAimOrder.Cross : SpikeAimOrder.Line;
+
+        float sameSideSign = MathF.Sign(contactPos.X == 0f ? 1f : contactPos.X);
+        int lineBlockers = 0;
+        int crossBlockers = 0;
+
+        foreach (var b in blockerPositions)
+        {
+            float dx = b.X - contactPos.X;
+            if (MathF.Abs(dx) > 1.75f) continue;
+
+            // Blocker positioned further toward sideline seals Line; blocker shifted inward seals Cross
+            if (dx * sameSideSign >= -0.15f) lineBlockers++;
+            else crossBlockers++;
+        }
+
+        // Facing a sealed 2-blocker wall -> high-Tip-habit hitter can softly Tip over the hands
+        if (lineBlockers >= 1 && crossBlockers >= 1 && rng.NextDouble() < 0.45 * attacker.Habits.Tip)
+            return SpikeAimOrder.Tip;
+
+        if (lineBlockers > crossBlockers) return SpikeAimOrder.Cross;
+        if (crossBlockers > lineBlockers) return SpikeAimOrder.Line;
+
+        return rng.NextDouble() < 0.65 ? SpikeAimOrder.Cross : SpikeAimOrder.Line;
     }
 
     public static ShotResult ComputeSpike(
@@ -355,7 +412,8 @@ public static class RallyBrain
         Random rng,
         MatchTuning? tuning = null,
         TeamOrders? orders = null,
-        AerodynamicsConfig? aero = null)
+        AerodynamicsConfig? aero = null,
+        IReadOnlyList<Vec3>? blockerPositions = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var aeroCfg = aero ?? AerodynamicsConfig.Default;
@@ -367,9 +425,9 @@ public static class RallyBrain
         float sameSideSign = MathF.Sign(contactPos.X == 0f ? 1f : contactPos.X);
         float crossSign = -sameSideSign;
 
-        SpikeAimOrder chosenAim = ord.SpikeAim;
-        if (chosenAim == SpikeAimOrder.Auto)
-            chosenAim = rng.NextDouble() < 0.72 ? SpikeAimOrder.Cross : SpikeAimOrder.Line;
+        SpikeAimOrder chosenAim = ord.SpikeAim == SpikeAimOrder.Auto
+            ? ChooseSmartSpikeAim(attacker, contactPos, blockerPositions, rng)
+            : ord.SpikeAim;
 
         if (chosenAim == SpikeAimOrder.Tip)
         {
@@ -377,7 +435,8 @@ public static class RallyBrain
             float tipZ = oppSign * (court.AttackLineDistance * 0.85f);
             var tipAim = new Vec3(tipX, court.BallRadius, tipZ);
             var (tipVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, tipAim, court.NetHeight + cfg.FloatServeNetClearanceMeters, court.Gravity);
-            var actualTip = BallTrajectory.ApplyErrorCone(tipVel, prof.ErrorConeDeg * 0.65f, rng);
+            float tipCone = prof.ErrorConeDeg * 0.65f * PlayerHabits.ErrorConeMultiplier(attacker.Habits.Tip);
+            var actualTip = BallTrajectory.ApplyErrorCone(tipVel, tipCone, rng);
             return new ShotResult(tipVel, actualTip, tipAim);
         }
 
@@ -424,7 +483,8 @@ public static class RallyBrain
             }
         }
 
-        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.SpikeErrorConeMult, rng);
+        float habitMult = isBackRow ? PlayerHabits.ErrorConeMultiplier(attacker.Habits.Pipe) : 1.0f;
+        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.SpikeErrorConeMult * habitMult, rng);
         return new ShotResult(idealVel, actualVel, aim, flightMode, extraDown);
     }
 

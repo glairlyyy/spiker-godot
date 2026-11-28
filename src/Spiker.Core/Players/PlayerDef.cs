@@ -9,7 +9,8 @@ public sealed record PlayerDef(
     string Id,
     string Name,
     Role Role,
-    PlayerStats Stats
+    PlayerStats Stats,
+    PlayerHabits Habits = default
 );
 
 /// <summary>
@@ -54,55 +55,51 @@ public sealed class TeamDef
 }
 
 /// <summary>
-/// Ready-to-play M2 test teams (Medium ~62, High ~88) supporting all 3 Flex compositions.
+/// Ready-to-play test teams (Medium ~60, High ~86) supporting all 3 Flex compositions with corresponding PlayerHabits.
 /// </summary>
 public static class TeamPresets
 {
     public static TeamDef CreateMedium(CourtSide side, TeamComp comp = TeamComp.Balanced, string? name = null) =>
-        BuildTeam(name ?? $"MED ({comp})", side, comp, baseStat: 60f);
+        BuildTeam(name ?? $"MED ({comp})", side, comp, baseStat: 60f, PlayerHabits.Medium);
 
     public static TeamDef CreateHigh(CourtSide side, TeamComp comp = TeamComp.Balanced, string? name = null) =>
-        BuildTeam(name ?? $"HIGH ({comp})", side, comp, baseStat: 86f);
+        BuildTeam(name ?? $"HIGH ({comp})", side, comp, baseStat: 86f, PlayerHabits.High);
 
-    private static TeamDef BuildTeam(string name, CourtSide side, TeamComp comp, float baseStat)
+    private static TeamDef BuildTeam(string name, CourtSide side, TeamComp comp, float baseStat, PlayerHabits habits)
     {
         string prefix = side == CourtSide.TeamA ? "A" : "B";
 
-        // Place duplicate roles at opposite rotation slots (0 and 2) so they NEVER occupy Front Row together:
-        // Balanced:   [WS1, S1,  WS2, MB1] -> always 1 WS in Front Row
-        // TwinTowers: [MB1, S1,  MB2, WS1] -> always 1 MB in Front Row
-        // TwinSetter: [S1,  MB1, S2,  WS1] -> always 1 S in Back Row (sets) & 1 S in Front Row (attack/dump)
+        // Place duplicate roles at opposite rotation slots (0 and 2) so they NEVER occupy Front Row together
         var roster = comp switch
         {
             TeamComp.TwinTowers => new List<PlayerDef>
             {
-                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat),
-                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat),
-                MakePlayer($"{prefix}_MB2", "MB2", Role.MiddleBlocker, baseStat),
-                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat)
+                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat, habits),
+                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat, habits),
+                MakePlayer($"{prefix}_MB2", "MB2", Role.MiddleBlocker, baseStat, habits),
+                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat, habits)
             },
             TeamComp.TwinSetter => new List<PlayerDef>
             {
-                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat),
-                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat),
-                MakePlayer($"{prefix}_S2", "S2", Role.Setter, baseStat),
-                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat)
+                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat, habits),
+                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat, habits),
+                MakePlayer($"{prefix}_S2", "S2", Role.Setter, baseStat, habits),
+                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat, habits)
             },
             _ => new List<PlayerDef>
             {
-                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat),
-                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat),
-                MakePlayer($"{prefix}_WS2", "WS2", Role.WingSpiker, baseStat),
-                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat)
+                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat, habits),
+                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat, habits),
+                MakePlayer($"{prefix}_WS2", "WS2", Role.WingSpiker, baseStat, habits),
+                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat, habits)
             }
         };
 
         return new TeamDef(name, side, roster);
     }
 
-    private static PlayerDef MakePlayer(string id, string label, Role role, float b)
+    private static PlayerDef MakePlayer(string id, string label, Role role, float b, PlayerHabits habits)
     {
-        // Role biases on top of the 5 Body Stats (clamped 25–99)
         PlayerStats stats = role switch
         {
             Role.Setter => new PlayerStats(
@@ -112,6 +109,6 @@ public static class TeamPresets
             _ => new PlayerStats(
                 Strength: b + 8, Agility: b + 4, Endurance: b, Flexibility: b + 4, Wit: b)
         };
-        return new PlayerDef(id, label, role, stats.Clamped());
+        return new PlayerDef(id, label, role, stats.Clamped(), habits);
     }
 }

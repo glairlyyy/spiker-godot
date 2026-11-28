@@ -461,7 +461,7 @@ public partial class MatchController : Node3D
         foreach (var b in plan)
         {
             _assignedBlockers.Add(b.PlayerIndex);
-            defAgents[b.PlayerIndex].SetMoveTarget(b.TargetSpot.ToGodot(), b.ApplyReactionDelay);
+            defAgents[b.PlayerIndex].SetMoveTarget(b.TargetSpot.ToGodot(), b.ApplyReactionDelay, b.ExtraReactionDelaySec);
         }
     }
 
@@ -478,13 +478,14 @@ public partial class MatchController : Node3D
             attacker.TriggerJump(asBlock: false, forwardImpulse: broadJump);
         }
 
+        // Pure Blocker AI: blockers cannot jump until their Wit reaction / Commit fake-out timer finishes!
         var (_, defAgents) = GetSide(Opposite(_activeSide));
         if (ballPos.Y > 2.15f && ballVel.Y < 2.8f)
         {
             foreach (int bIdx in _assignedBlockers)
             {
                 var blocker = defAgents[bIdx];
-                if (blocker.IsGrounded && MathF.Abs(blocker.GlobalPosition.X - ballPos.X) < 1.85f)
+                if (blocker.IsGrounded && !blocker.IsReacting && MathF.Abs(blocker.GlobalPosition.X - ballPos.X) < 1.85f)
                     blocker.TriggerJump(asBlock: true);
             }
         }
@@ -498,11 +499,13 @@ public partial class MatchController : Node3D
             var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
             var orders = OrdersOf(_activeSide);
 
-            // If ball dropped too low to spike cleanly, save it over as a Free Ball!
+            // Feed live defending blocker positions so high-Wit attackers read the open lane!
+            var blockerPosList = _assignedBlockers.Select(i => defAgents[i].GlobalPosition.ToCore()).ToList();
+
             bool emergencySave = ballPos.Y < 1.55f;
             var shot = emergencySave
                 ? RallyBrain.ComputeFreeBall(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng)
-                : RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders);
+                : RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders, blockerPositions: blockerPosList);
 
             Color trail = emergencySave ? new Color(0.55f, 0.90f, 1.0f) : new Color(1.0f, 0.22f, 0.16f);
             _ball.Launch(ballPos, shot.ActualVelocity.ToGodot(), trailColor: trail,

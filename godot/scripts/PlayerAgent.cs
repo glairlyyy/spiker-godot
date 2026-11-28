@@ -208,11 +208,15 @@ public partial class PlayerAgent : Node3D
         _blockVisual.Visible = IsBlocking && _debugHitboxVisible;
     }
 
-    public void SetMoveTarget(Vector3 target, bool applyReactionDelay)
+    public bool IsReacting => _reactionTimer > 0f;
+
+    public void SetMoveTarget(Vector3 target, bool applyReactionDelay, float extraReactionDelaySec = 0f)
     {
         var flatTarget = new Vector3(target.X, 0f, target.Z);
         if (applyReactionDelay && flatTarget.DistanceTo(_moveTarget) > 0.65f)
-            _reactionTimer = Profile.ReactionDelaySec;
+            _reactionTimer = MathF.Max(_reactionTimer, Profile.ReactionDelaySec + extraReactionDelaySec);
+        else if (extraReactionDelaySec > 0f)
+            _reactionTimer = MathF.Max(_reactionTimer, extraReactionDelaySec);
 
         _moveTarget = flatTarget;
     }
