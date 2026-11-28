@@ -184,9 +184,11 @@ public static class RallyBrain
         CourtSide servingSide,
         CourtSpec court,
         Random rng,
-        MatchTuning? tuning = null)
+        MatchTuning? tuning = null,
+        TeamOrders? orders = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
+        var ord = orders ?? TeamOrders.Default;
         var prof = server.Stats.ToPhysicalProfile();
         float targetSideSign = -(int)servingSide;
 
@@ -198,17 +200,23 @@ public static class RallyBrain
         var from = new Vec3(0.15f * court.HalfWidth * (int)servingSide, court.NetHeight, (int)servingSide * (court.HalfLength + court.BallRadius * 2.5f));
         var aim = new Vec3(aimX, court.BallRadius, aimZ);
 
-        float apex = court.NetHeight + (server.Stats.Strength >= cfg.JumpServeMinStrength
-            ? cfg.JumpServeApexOverNet
-            : cfg.FloatServeApexOverNet);
+        bool useJumpServe = ord.Serve switch
+        {
+            ServeOrder.Jump => true,
+            ServeOrder.Float => false,
+            _ => server.Stats.Strength >= cfg.JumpServeMinStrength
+        };
 
+        float apex = court.NetHeight + (useJumpServe ? cfg.JumpServeApexOverNet : cfg.FloatServeApexOverNet);
         var (idealVel, _) = BallTrajectory.SolveForApexHeight(from, aim, apex, court.Gravity);
 
         float spd = idealVel.Length();
         if (spd > prof.MaxServeSpeed)
             idealVel = idealVel * (prof.MaxServeSpeed / spd);
 
-        return BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.ServeErrorConeMult, rng);
+        // Jump serve carries higher risk (wider Error Cone) than a controlled Float serve
+        float coneMult = useJumpServe ? cfg.ServeErrorConeMult * 1.25f : cfg.ServeErrorConeMult * 0.85f;
+        return BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * coneMult, rng);
     }
 
     public static Vec3 ComputePass(
@@ -262,15 +270,35 @@ public static class RallyBrain
         CourtSide attackingSide,
         CourtSpec court,
         Random rng,
-        MatchTuning? tuning = null)
+        MatchTuning? tuning = null,
+        TeamOrders? orders = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
+        var ord = orders ?? TeamOrders.Default;
         var prof = attacker.Stats.ToPhysicalProfile();
         float oppSign = -(int)attackingSide;
 
         float usableHalfW = court.HalfWidth * (1f - cfg.SpikeMarginWidthRatio);
-        float crossSign = -MathF.Sign(contactPos.X == 0f ? 1f : contactPos.X);
-        float aimX = crossSign * (float)(0.25 + rng.NextDouble() * 0.75) * usableHalfW;
+        float sameSideSign = MathF.Sign(contactPos.X == 0f ? 1f : contactPos.X);
+        float crossSign = -sameSideSign;
+
+        SpikeAimOrder chosenAim = ord.SpikeAim;
+        if (chosenAim == SpikeAimOrder.Auto)
+            chosenAim = rng.NextDouble() < 0.72 ? SpikeAimOrder.Cross : SpikeAimOrder.Line;
+
+        // Soft feint tip right over the block into short mid-court
+        if (chosenAim == SpikeAimOrder.Tip)
+        {
+            float tipX = contactPos.X * 0.65f;
+            float tipZ = oppSign * (court.AttackLineDistance * 0.85f);
+            var tipAim = new Vec3(tipX, court.BallRadius, tipZ);
+            var (tipVel, _) = BallTrajectory.SolveForApexHeight(contactPos, tipAim, MathF.Max(contactPos.Y + 0.45f, court.NetHeight + 0.95f), court.Gravity);
+            return BallTrajectory.ApplyErrorCone(tipVel, prof.ErrorConeDeg * 0.65f, rng);
+        }
+
+        float aimX = chosenAim == SpikeAimOrder.Line
+            ? sameSideSign * usableHalfW * 0.92f
+            : crossSign * (float)(0.25 + rng.NextDouble() * 0.75) * usableHalfW;
 
         float minZ = court.AttackLineDistance + court.HalfLength * 0.08f;
         float maxZ = court.HalfLength * (1f - cfg.SpikeMarginDepthRatio);

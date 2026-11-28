@@ -8,39 +8,47 @@ using Spiker.Core.Players;
 namespace Spiker.Godot;
 
 /// <summary>
-/// M3 live 4v4 physical rally controller:
-/// Real 3D Serve -> Receive -> Set -> Spike + 3D Block Hand Hitboxes (Stuff / Soft Touch / Tool) +
-/// Read/Commit/StayBack Blocker AI + Block Coverage.
+/// M4 complete Phase 1 Match Physics POC:
+/// - Full set scoring (MatchState, default 15 pts win-by-2) + live Stamina &amp; Morale bars
+/// - Real 3D Serve -> Receive -> Set -> Spike + 3D Block Hand Hitboxes + Block Coverage
+/// - VoiceBox-styled clickable Tactical Role Orders HUD for Team A (Serve / Spike Aim / MB Block / Speed / Debug)
 /// </summary>
 public partial class MatchPocController : Node3D
 {
     private enum MatchupPreset { MedVsMed, HighVsHigh, MedVsHigh }
-    private enum RallyPhase { Ready, IncomingBall, Setting, Attacking, PointOver }
+    private enum RallyPhase { Ready, IncomingBall, Setting, Attacking, PointOver, MatchOver }
 
     private readonly CourtSpec _spec = CourtSpec.Default4v4;
     private readonly BlockTuning _blockTuning = BlockTuning.Default;
+    private readonly MatchRulesConfig _rules = MatchRulesConfig.Default;
+    private readonly StaminaTuning _staminaTuning = StaminaTuning.Default;
     private readonly Random _rng = new();
 
     private VolleyballBody _ball = null!;
     private MeshInstance3D _trajectoryLine = null!;
     private MeshInstance3D _landingMarker = null!;
     private Label _hudLabel = null!;
+    private Button _serveOrderBtn = null!;
+    private Button _spikeOrderBtn = null!;
+    private Button _blockOrderBtn = null!;
+    private Button _speedBtn = null!;
+    private Button _rematchBtn = null!;
     private Node3D _agentsRoot = null!;
 
     private TeamDef _teamA = null!;
     private TeamDef _teamB = null!;
+    private MatchState _match = null!;
+    private TeamOrders _ordersA = TeamOrders.Default;
+    private readonly TeamOrders _ordersB = TeamOrders.Default;
+
     private readonly List<PlayerAgent> _agentsA = new();
     private readonly List<PlayerAgent> _agentsB = new();
 
     private MatchupPreset _preset = MatchupPreset.MedVsHigh;
     private TeamComp _teamAComp = TeamComp.Balanced;
-    private BlockOrder _mbBlockOrder = BlockOrder.Read;
-    private CourtSide _servingSide = CourtSide.TeamA;
     private CourtSide _activeSide = CourtSide.TeamB;
     private RallyPhase _phase = RallyPhase.Ready;
 
-    private int _scoreA;
-    private int _scoreB;
     private int _activePlayerIdx = -1;
     private int _passerIdx = -1;
     private int _setterIdx = -1;
@@ -51,9 +59,10 @@ public partial class MatchPocController : Node3D
     private float _autoNextTimer;
     private bool _showTrajectory = true;
     private bool _showHitboxes = true;
-    private bool _slowMo;
+    private int _speedIndex;
+    private static readonly float[] SpeedSteps = { 1.0f, 0.5f, 0.25f };
 
-    private string _statusLine = "Press [Space] to Serve";
+    private string _statusLine = "Press [Space] or click SERVE to start";
     private string _detailLine = "";
 
     public override void _Ready()
@@ -67,7 +76,7 @@ public partial class MatchPocController : Node3D
         AddChild(_agentsRoot);
 
         BuildDebugVisuals();
-        BuildHud();
+        BuildVoiceBoxHud();
         LoadMatchup(_preset);
     }
 
@@ -79,51 +88,26 @@ public partial class MatchPocController : Node3D
         switch (key.Keycode)
         {
             case Key.Space:
-                StartServe();
+                if (_phase == RallyPhase.MatchOver) LoadMatchup(_preset);
+                else StartServe();
                 break;
-            case Key.Key1:
-                LoadMatchup(MatchupPreset.MedVsMed);
-                break;
-            case Key.Key2:
-                LoadMatchup(MatchupPreset.HighVsHigh);
-                break;
-            case Key.Key3:
-                LoadMatchup(MatchupPreset.MedVsHigh);
-                break;
+            case Key.Key1: LoadMatchup(MatchupPreset.MedVsMed); break;
+            case Key.Key2: LoadMatchup(MatchupPreset.HighVsHigh); break;
+            case Key.Key3: LoadMatchup(MatchupPreset.MedVsHigh); break;
             case Key.C:
                 _teamAComp = (TeamComp)(((int)_teamAComp + 1) % 3);
                 LoadMatchup(_preset);
                 break;
-            case Key.B:
-                _mbBlockOrder = (BlockOrder)(((int)_mbBlockOrder + 1) % 3);
-                UpdateHud();
-                break;
-            case Key.H:
-                _showHitboxes = !_showHitboxes;
-                foreach (var a in _agentsA.Concat(_agentsB))
-                    a.SetDebugHitboxVisible(_showHitboxes);
-                UpdateHud();
-                break;
-            case Key.T:
-                _showTrajectory = !_showTrajectory;
-                _trajectoryLine.Visible = _showTrajectory;
-                _landingMarker.Visible = _showTrajectory && _phase != RallyPhase.Ready;
-                break;
-            case Key.S:
-                _slowMo = !_slowMo;
-                Engine.TimeScale = _slowMo ? 0.35f : 1.0f;
-                UpdateHud();
-                break;
+            case Key.B: CycleBlockOrder(); break;
+            case Key.H: ToggleHitboxes(); break;
+            case Key.T: ToggleTrajectory(); break;
+            case Key.S: CycleSpeed(); break;
         }
     }
 
     private void LoadMatchup(MatchupPreset preset)
     {
         _preset = preset;
-        _scoreA = 0;
-        _scoreB = 0;
-        _servingSide = CourtSide.TeamA;
-
         _teamA = preset switch
         {
             MatchupPreset.HighVsHigh => TeamPresets.CreateHigh(CourtSide.TeamA, _teamAComp, $"TEAM A HIGH ({_teamAComp})"),
@@ -136,6 +120,9 @@ public partial class MatchPocController : Node3D
             _ => TeamPresets.CreateHigh(CourtSide.TeamB, TeamComp.Balanced, "TEAM B HIGH")
         };
 
+        _match = new MatchState(_teamA, _teamB, CourtSide.TeamA, _rules, _staminaTuning);
+        _rematchBtn.Visible = false;
+
         SpawnTeams();
         ResetForServe();
     }
@@ -147,18 +134,18 @@ public partial class MatchPocController : Node3D
         _agentsA.Clear();
         _agentsB.Clear();
 
-        SpawnTeam(_teamA, _agentsA, new Color(0.18f, 0.56f, 0.92f));
-        SpawnTeam(_teamB, _agentsB, new Color(0.90f, 0.28f, 0.22f));
+        SpawnTeam(_teamA, _match.PlayersA, _agentsA, new Color(0.18f, 0.56f, 0.92f));
+        SpawnTeam(_teamB, _match.PlayersB, _agentsB, new Color(0.90f, 0.28f, 0.22f));
     }
 
-    private void SpawnTeam(TeamDef team, List<PlayerAgent> list, Color color)
+    private void SpawnTeam(TeamDef team, IReadOnlyList<PlayerMatchState> states, List<PlayerAgent> list, Color color)
     {
         var basePos = Formations.GetBasePositions(team, _spec);
         for (int i = 0; i < team.Roster.Count; i++)
         {
             var agent = new PlayerAgent();
             _agentsRoot.AddChild(agent);
-            agent.Initialize(team.Roster[i], team.Side, i, basePos[i].ToGodot(), color, _spec.Gravity, _blockTuning);
+            agent.Initialize(team.Roster[i], team.Side, i, basePos[i].ToGodot(), color, _spec.Gravity, _blockTuning, states[i], _staminaTuning);
             agent.SetDebugHitboxVisible(_showHitboxes);
             list.Add(agent);
         }
@@ -174,13 +161,13 @@ public partial class MatchPocController : Node3D
         ResetTeamPositions(_teamA, _agentsA);
         ResetTeamPositions(_teamB, _agentsB);
 
-        var servePos = new Vector3(0.15f * _spec.HalfWidth * (int)_servingSide, 1.5f, (int)_servingSide * (_spec.HalfLength + _spec.BallRadius * 2.5f));
+        var servePos = new Vector3(0.15f * _spec.HalfWidth * (int)_match.ServingSide, 1.5f, (int)_match.ServingSide * (_spec.HalfLength + _spec.BallRadius * 2.5f));
         _ball.ParkAt(servePos);
         _landingMarker.Visible = false;
         _trajectoryLine.Mesh = null;
 
-        _statusLine = $"READY — {_servingSide} to serve  (Press [Space])";
-        _detailLine = "Press [B] to switch MB Block Order (Read / Commit / StayBack) and watch real 3D block collisions!";
+        _statusLine = $"SET TO {_rules.PointsToWin} (WIN BY {_rules.MinLead}) — {_match.ServingSide} to serve";
+        _detailLine = "Use the VoiceBox Tactical Bar below to change Team A Serve / Spike Aim / MB Block live!";
         UpdateHud();
     }
 
@@ -188,29 +175,40 @@ public partial class MatchPocController : Node3D
     {
         var basePos = Formations.GetBasePositions(team, _spec);
         for (int i = 0; i < agents.Count; i++)
+        {
             agents[i].TeleportTo(basePos[i].ToGodot());
+            agents[i].RefreshProfile();
+        }
     }
 
     private void StartServe()
     {
+        if (_match.Winner.HasValue) return;
+
         ResetTeamPositions(_teamA, _agentsA);
         ResetTeamPositions(_teamB, _agentsB);
         _assignedBlockers.Clear();
 
-        var servingTeam = _servingSide == CourtSide.TeamA ? _teamA : _teamB;
-        int serverIdx = RallyBrain.PickServer(servingTeam, _scoreA + _scoreB);
-        var server = servingTeam.Roster[serverIdx];
-        var from = new Vec3(0.15f * _spec.HalfWidth * (int)_servingSide, _spec.NetHeight, (int)_servingSide * (_spec.HalfLength + _spec.BallRadius * 2.5f));
-        var vel = RallyBrain.ComputeServe(server, _servingSide, _spec, _rng);
+        var servingSide = _match.ServingSide;
+        var (servingTeam, servingAgents) = GetSide(servingSide);
+        var orders = OrdersOf(servingSide);
+
+        int serverIdx = RallyBrain.PickServer(servingTeam, _match.ScoreA + _match.ScoreB);
+        var serverAgent = servingAgents[serverIdx];
+        serverAgent.OnHitBall();
+
+        var liveDef = serverAgent.Def with { Stats = serverAgent.LiveState!.LiveStats };
+        var from = new Vec3(0.15f * _spec.HalfWidth * (int)servingSide, _spec.NetHeight, (int)servingSide * (_spec.HalfLength + _spec.BallRadius * 2.5f));
+        var vel = RallyBrain.ComputeServe(liveDef, servingSide, _spec, _rng, orders: orders);
 
         _ball.Launch(from.ToGodot(), vel.ToGodot());
         _touchCooldown = 0.25f;
 
-        _activeSide = Opposite(_servingSide);
+        _activeSide = Opposite(servingSide);
         _phase = RallyPhase.IncomingBall;
         AssignReceiver(from, vel);
 
-        _statusLine = $"{servingTeam.Name}: {server.Name} SERVES ({vel.Length():F1} m/s)";
+        _statusLine = $"{servingTeam.Name}: {liveDef.Name} SERVES [{orders.Serve}] ({vel.Length():F1} m/s)";
         UpdateHud();
     }
 
@@ -228,7 +226,7 @@ public partial class MatchPocController : Node3D
             return;
         }
 
-        if (_phase == RallyPhase.Ready || _touchCooldown > 0f)
+        if (_phase == RallyPhase.Ready || _phase == RallyPhase.MatchOver || _touchCooldown > 0f)
             return;
 
         var ballPos = _ball.GlobalPosition;
@@ -236,15 +234,9 @@ public partial class MatchPocController : Node3D
 
         switch (_phase)
         {
-            case RallyPhase.IncomingBall:
-                CheckReceiveContact(ballPos, ballVel);
-                break;
-            case RallyPhase.Setting:
-                CheckSetContact(ballPos, ballVel);
-                break;
-            case RallyPhase.Attacking:
-                CheckAttackAndBlockTiming(ballPos, ballVel);
-                break;
+            case RallyPhase.IncomingBall: CheckReceiveContact(ballPos, ballVel); break;
+            case RallyPhase.Setting: CheckSetContact(ballPos, ballVel); break;
+            case RallyPhase.Attacking: CheckAttackAndBlockTiming(ballPos, ballVel); break;
         }
     }
 
@@ -277,8 +269,10 @@ public partial class MatchPocController : Node3D
         if (HorizontalDist(receiver.GlobalPosition, ballPos) > receiver.Profile.DiveReach * 0.72f)
             return;
 
+        receiver.OnHitBall();
         _passerIdx = _activePlayerIdx;
-        var passVel = RallyBrain.ComputePass(receiver.Def, ballPos.ToCore(), _activeSide, _spec, _rng);
+        var livePasser = receiver.Def with { Stats = receiver.LiveState!.LiveStats };
+        var passVel = RallyBrain.ComputePass(livePasser, ballPos.ToCore(), _activeSide, _spec, _rng);
         _ball.Launch(ballPos, passVel.ToGodot());
         _touchCooldown = 0.22f;
 
@@ -294,7 +288,6 @@ public partial class MatchPocController : Node3D
         var atkSpot = Formations.AttackSpot(team, _attackerIdx, _spec);
         agents[_attackerIdx].SetMoveTarget(atkSpot.ToGodot(), applyReactionDelay: false);
 
-        // Commit-phase blocking: if defending MB has Commit order, they shift to center early!
         AssignDefendingBlocks(Opposite(_activeSide), atkSpot, isCommitPhase: true);
 
         DrawTrajectory(ballPos.ToCore(), passVel);
@@ -317,10 +310,14 @@ public partial class MatchPocController : Node3D
         if (HorizontalDist(setter.GlobalPosition, ballPos) > setter.Profile.DiveReach * 0.85f)
             return;
 
+        setter.OnHitBall();
         var attacker = agents[_attackerIdx];
+        var liveSetter = setter.Def with { Stats = setter.LiveState!.LiveStats };
+        var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
+
         var atkSpot = Formations.AttackSpot(team, _attackerIdx, _spec);
         var (setVel, contactTarget, _) = RallyBrain.ComputeSet(
-            setter.Def, attacker.Def, ballPos.ToCore(), atkSpot, _plannedTempo, _spec, _rng);
+            liveSetter, liveAttacker, ballPos.ToCore(), atkSpot, _plannedTempo, _spec, _rng);
 
         _ball.Launch(ballPos, setVel.ToGodot());
         _touchCooldown = 0.22f;
@@ -329,12 +326,10 @@ public partial class MatchPocController : Node3D
         var intercept = pred?.Position ?? contactTarget;
         attacker.SetMoveTarget(intercept.ToGodot(), applyReactionDelay: false);
 
-        // Attacking teammates tighten into Block Coverage around their hitter!
         var coverage = BlockBrain.PlanCoverage(team, _attackerIdx, intercept, _spec, _blockTuning);
         foreach (var (idx, covPos) in coverage)
             agents[idx].SetMoveTarget(covPos.ToGodot(), applyReactionDelay: false);
 
-        // Defending blockers now read the set & sprint to the predicted attack lane!
         AssignDefendingBlocks(Opposite(_activeSide), intercept, isCommitPhase: false);
 
         DrawTrajectory(ballPos.ToCore(), setVel);
@@ -350,7 +345,8 @@ public partial class MatchPocController : Node3D
     {
         var (defTeam, defAgents) = GetSide(defendingSide);
         var defPositions = defAgents.Select(a => a.GlobalPosition.ToCore()).ToList();
-        var plan = BlockBrain.PlanBlocks(defTeam, defPositions, attackSpot, _spec, _mbBlockOrder, isCommitPhase, _blockTuning);
+        var mbOrder = OrdersOf(defendingSide).MiddleBlock;
+        var plan = BlockBrain.PlanBlocks(defTeam, defPositions, attackSpot, _spec, mbOrder, isCommitPhase, _blockTuning);
 
         _assignedBlockers.Clear();
         foreach (var b in plan)
@@ -367,11 +363,9 @@ public partial class MatchPocController : Node3D
         var attacker = agents[_attackerIdx];
         float horizDist = HorizontalDist(attacker.GlobalPosition, ballPos);
 
-        // Trigger attacker jump as ball approaches contact peak
         if (attacker.IsGrounded && horizDist < 1.3f && ballPos.Y > 2.2f && ballVel.Y < 2.5f)
             attacker.TriggerJump(asBlock: false);
 
-        // Trigger defending blockers' jumps when attacker is jumping & ball nears peak
         var (_, defAgents) = GetSide(Opposite(_activeSide));
         if (!attacker.IsGrounded && ballPos.Y > 2.1f && ballVel.Y < 2.0f)
         {
@@ -383,10 +377,12 @@ public partial class MatchPocController : Node3D
             }
         }
 
-        // Execute spike if attacker physically reaches the ball
         if (horizDist <= 1.05f && ballPos.Y <= attacker.CurrentReachHeight + 0.15f && ballPos.Y >= 1.4f && ballVel.Y <= 1.2f)
         {
-            var spikeVel = RallyBrain.ComputeSpike(attacker.Def, ballPos.ToCore(), _activeSide, _spec, _rng);
+            attacker.OnHitBall();
+            var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
+            var orders = OrdersOf(_activeSide);
+            var spikeVel = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders);
             _ball.Launch(ballPos, spikeVel.ToGodot());
             _touchCooldown = 0.22f;
 
@@ -394,30 +390,28 @@ public partial class MatchPocController : Node3D
             _phase = RallyPhase.IncomingBall;
             AssignReceiver(ballPos.ToCore(), spikeVel);
 
-            _statusLine = $"{team.Name}: {attacker.Def.Name} SPIKES! ({spikeVel.Length():F1} m/s, Reach {attacker.CurrentReachHeight:F2}m)";
+            _statusLine = $"{team.Name}: {attacker.Def.Name} SPIKES [{orders.SpikeAim}] ({spikeVel.Length():F1} m/s)";
             UpdateHud();
         }
     }
 
     private void OnBlockHit(Vector3 worldPos, PlayerAgent blocker)
     {
-        if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver) return;
+        if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
 
-        // Classify exact 3D hit location on the blocker's hand box
         Vector3 localHit = blocker.BlockHandsBody.ToLocal(worldPos);
         var kind = BlockBrain.ClassifyBlockContact(localHit.ToCore(), _blockTuning);
+        _match.RecordBlockMorale(blocker.Side, blocker.RosterIndex);
+        blocker.RefreshProfile();
 
-        // Apply slight realistic fingertip pop on SoftTouch so defenders have time to dig
         if (kind == BlockContactKind.SoftTouch)
         {
             var v = _ball.LinearVelocity;
             _ball.LinearVelocity = new Vector3(v.X * 0.45f, MathF.Max(v.Y, 5.2f), v.Z * 0.45f);
         }
 
-        // Determine which side the deflected ball is now heading toward and assign their closest defender to chase!
         var vel = _ball.LinearVelocity;
-        CourtSide targetSide = vel.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB;
-        _activeSide = targetSide;
+        _activeSide = vel.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB;
         _phase = RallyPhase.IncomingBall;
         _touchCooldown = 0.15f;
 
@@ -428,32 +422,42 @@ public partial class MatchPocController : Node3D
 
     private void OnFloorHit(Vector3 pos, bool isIn, CourtSide landedSide)
     {
-        if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver) return;
+        if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
 
-        CourtSide winner = isIn ? Opposite(landedSide) : _activeSide;
-        if (winner == CourtSide.TeamA) _scoreA++;
-        else _scoreB++;
+        CourtSide pointWinner = isIn ? Opposite(landedSide) : _activeSide;
+        _match.RecordPoint(pointWinner);
 
-        _servingSide = winner;
+        foreach (var a in _agentsA.Concat(_agentsB))
+            a.RefreshProfile();
+
+        if (_match.Winner.HasValue)
+        {
+            _phase = RallyPhase.MatchOver;
+            _rematchBtn.Visible = true;
+            _statusLine = $"SET OVER — {_match.Winner.Value} WINS {_match.ScoreA}–{_match.ScoreB}!";
+            _detailLine = "Click [REMATCH] or press [Space] to play again.";
+            UpdateHud();
+            return;
+        }
+
         _phase = RallyPhase.PointOver;
-        _autoNextTimer = 2.0f;
+        _autoNextTimer = 1.8f;
 
         string verdict = isIn ? $"IN on {landedSide}" : "OUT";
-        _statusLine = $"POINT {winner}! ({verdict} at {pos.X:F1}, {pos.Z:F1})";
-        _detailLine = "Next serve in 2s... (or press [Space] now)";
+        _statusLine = $"POINT {pointWinner}! ({verdict})";
+        _detailLine = "Next serve in 1.8s... (or press [Space])";
         UpdateHud();
     }
 
     private void OnNetHit(Vector3 pos)
     {
-        if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver) return;
+        if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
         _detailLine = $"Ball clipped the NET at y={pos.Y:F2}m!";
         UpdateHud();
     }
 
-    private static CourtSide Opposite(CourtSide side) =>
-        side == CourtSide.TeamA ? CourtSide.TeamB : CourtSide.TeamA;
-
+    private TeamOrders OrdersOf(CourtSide side) => side == CourtSide.TeamA ? _ordersA : _ordersB;
+    private static CourtSide Opposite(CourtSide side) => side == CourtSide.TeamA ? CourtSide.TeamB : CourtSide.TeamA;
     private (TeamDef Team, List<PlayerAgent> Agents) GetSide(CourtSide side) =>
         side == CourtSide.TeamA ? (_teamA, _agentsA) : (_teamB, _agentsB);
 
@@ -462,6 +466,50 @@ public partial class MatchPocController : Node3D
         float dx = a.X - b.X;
         float dz = a.Z - b.Z;
         return MathF.Sqrt(dx * dx + dz * dz);
+    }
+
+    private void CycleServeOrder()
+    {
+        var next = (ServeOrder)(((int)_ordersA.Serve + 1) % 3);
+        _ordersA = _ordersA with { Serve = next };
+        UpdateHud();
+    }
+
+    private void CycleSpikeOrder()
+    {
+        var next = (SpikeAimOrder)(((int)_ordersA.SpikeAim + 1) % 4);
+        _ordersA = _ordersA with { SpikeAim = next };
+        UpdateHud();
+    }
+
+    private void CycleBlockOrder()
+    {
+        var next = (BlockOrder)(((int)_ordersA.MiddleBlock + 1) % 3);
+        _ordersA = _ordersA with { MiddleBlock = next };
+        UpdateHud();
+    }
+
+    private void CycleSpeed()
+    {
+        _speedIndex = (_speedIndex + 1) % SpeedSteps.Length;
+        Engine.TimeScale = SpeedSteps[_speedIndex];
+        UpdateHud();
+    }
+
+    private void ToggleHitboxes()
+    {
+        _showHitboxes = !_showHitboxes;
+        foreach (var a in _agentsA.Concat(_agentsB))
+            a.SetDebugHitboxVisible(_showHitboxes);
+        UpdateHud();
+    }
+
+    private void ToggleTrajectory()
+    {
+        _showTrajectory = !_showTrajectory;
+        _trajectoryLine.Visible = _showTrajectory;
+        _landingMarker.Visible = _showTrajectory && _phase != RallyPhase.Ready;
+        UpdateHud();
     }
 
     private void BuildDebugVisuals()
@@ -507,43 +555,121 @@ public partial class MatchPocController : Node3D
         _trajectoryLine.Visible = _showTrajectory;
     }
 
-    private void BuildHud()
+    private void BuildVoiceBoxHud()
     {
         var canvas = new CanvasLayer { Name = "HudLayer" };
+
+        // Top-left VoiceBox scoreboard + status
+        var topPanel = MakeVoiceBoxPanel(new Vector2(16, 16), 760);
+        _hudLabel = new Label();
+        _hudLabel.AddThemeColorOverride("font_color", Colors.White);
+        topPanel.AddChild(_hudLabel);
+        canvas.AddChild(topPanel);
+
+        // Bottom-left VoiceBox Tactical Role Orders Bar (clickable!)
+        var barPanel = MakeVoiceBoxPanel(new Vector2(16, 646), 0);
+        var hbox = new HBoxContainer();
+        hbox.AddThemeConstantOverride("separation", 8);
+
+        var serveNowBtn = MakeVoiceBoxButton("SERVE [Space]", accent: true);
+        serveNowBtn.Pressed += () => { if (_phase == RallyPhase.MatchOver) LoadMatchup(_preset); else StartServe(); };
+        hbox.AddChild(serveNowBtn);
+
+        _serveOrderBtn = MakeVoiceBoxButton("Serve: Auto");
+        _serveOrderBtn.Pressed += CycleServeOrder;
+        hbox.AddChild(_serveOrderBtn);
+
+        _spikeOrderBtn = MakeVoiceBoxButton("Spike: Auto");
+        _spikeOrderBtn.Pressed += CycleSpikeOrder;
+        hbox.AddChild(_spikeOrderBtn);
+
+        _blockOrderBtn = MakeVoiceBoxButton("MB Block: Read");
+        _blockOrderBtn.Pressed += CycleBlockOrder;
+        hbox.AddChild(_blockOrderBtn);
+
+        _speedBtn = MakeVoiceBoxButton("Speed: 1.0x");
+        _speedBtn.Pressed += CycleSpeed;
+        hbox.AddChild(_speedBtn);
+
+        var hitboxBtn = MakeVoiceBoxButton("Hitbox [H]");
+        hitboxBtn.Pressed += ToggleHitboxes;
+        hbox.AddChild(hitboxBtn);
+
+        var arcBtn = MakeVoiceBoxButton("Arc [T]");
+        arcBtn.Pressed += ToggleTrajectory;
+        hbox.AddChild(arcBtn);
+
+        _rematchBtn = MakeVoiceBoxButton("REMATCH", accent: true);
+        _rematchBtn.Visible = false;
+        _rematchBtn.Pressed += () => LoadMatchup(_preset);
+        hbox.AddChild(_rematchBtn);
+
+        barPanel.AddChild(hbox);
+        canvas.AddChild(barPanel);
+        AddChild(canvas);
+    }
+
+    private static PanelContainer MakeVoiceBoxPanel(Vector2 pos, float minWidth)
+    {
         var panel = new PanelContainer
         {
-            Position = new Vector2(16, 16),
-            CustomMinimumSize = new Vector2(760, 0)
+            Position = pos,
+            CustomMinimumSize = new Vector2(minWidth, 0)
         };
         panel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
         {
-            BgColor = new Color(0.06f, 0.06f, 0.07f, 0.90f),
+            BgColor = new Color(0.05f, 0.05f, 0.06f, 0.92f),
             BorderColor = Colors.White,
             BorderWidthBottom = 2,
             BorderWidthTop = 2,
             BorderWidthLeft = 2,
             BorderWidthRight = 2,
-            ContentMarginLeft = 14,
-            ContentMarginRight = 14,
-            ContentMarginTop = 10,
-            ContentMarginBottom = 10
+            ContentMarginLeft = 12,
+            ContentMarginRight = 12,
+            ContentMarginTop = 8,
+            ContentMarginBottom = 8
         });
-
-        _hudLabel = new Label();
-        _hudLabel.AddThemeColorOverride("font_color", Colors.White);
-        panel.AddChild(_hudLabel);
-        canvas.AddChild(panel);
-        AddChild(canvas);
+        return panel;
     }
+
+    private static Button MakeVoiceBoxButton(string text, bool accent = false)
+    {
+        var btn = new Button { Text = text, FocusMode = Control.FocusModeEnum.None };
+        var bg = accent ? new Color(0.86f, 0.16f, 0.14f) : new Color(0.10f, 0.10f, 0.12f);
+        var hover = accent ? new Color(0.95f, 0.24f, 0.20f) : new Color(0.20f, 0.20f, 0.24f);
+
+        btn.AddThemeStyleboxOverride("normal", MakeBtnBox(bg, Colors.White));
+        btn.AddThemeStyleboxOverride("hover", MakeBtnBox(hover, Colors.White));
+        btn.AddThemeStyleboxOverride("pressed", MakeBtnBox(Colors.White, Colors.Black));
+        btn.AddThemeColorOverride("font_color", Colors.White);
+        btn.AddThemeColorOverride("font_pressed_color", Colors.Black);
+        return btn;
+    }
+
+    private static StyleBoxFlat MakeBtnBox(Color bg, Color border) => new()
+    {
+        BgColor = bg,
+        BorderColor = border,
+        BorderWidthBottom = 2,
+        BorderWidthTop = 2,
+        BorderWidthLeft = 2,
+        BorderWidthRight = 2,
+        ContentMarginLeft = 10,
+        ContentMarginRight = 10,
+        ContentMarginTop = 6,
+        ContentMarginBottom = 6
+    };
 
     private void UpdateHud()
     {
-        string speedTag = _slowMo ? "0.35x SLOW-MO" : "1.0x";
-        string boxTag = _showHitboxes ? "ON" : "OFF";
+        _serveOrderBtn.Text = $"Serve: {_ordersA.Serve}";
+        _spikeOrderBtn.Text = $"Spike: {_ordersA.SpikeAim}";
+        _blockOrderBtn.Text = $"MB Block: {_ordersA.MiddleBlock}";
+        _speedBtn.Text = $"Speed: {SpeedSteps[_speedIndex]:0.##}x";
+
         _hudLabel.Text =
-            $"SPITE & SPIKE — M3 3D BLOCK & DIG PHYSICS POC   [{speedTag}]  [MB Block: {_mbBlockOrder}]  [Hitbox: {boxTag}]\n" +
-            $"{_teamA.Name}  {_scoreA}  —  {_scoreB}  {_teamB.Name}\n" +
-            $"[Space] Serve  [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({_teamAComp})  [B] Block Order  [H] Hitbox  [S] Slow-Mo  [T] Arc\n" +
+            $"SPITE & SPIKE — PHASE 1 COMPLETE (M4)   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({_teamAComp})\n" +
+            $"{_teamA.Name}   {_match.ScoreA}  —  {_match.ScoreB}   {_teamB.Name}   (First to {_rules.PointsToWin})\n" +
             $"{_statusLine}\n" +
             $"{_detailLine}";
     }

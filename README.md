@@ -21,16 +21,17 @@ Evolved from the JS/Three.js prototype (`glairlyyy/spiker`).
    ```
    เปิด Godot 4.4 (.NET) → กด **Import** → เลือกไฟล์ `spiker-godot/godot/project.godot` → กด **Run (F5)**.
 
-## M3 Controls (4v4 Physics Rally + 3D Block & Dig POC)
+## Phase 1 Controls (4v4 Physics Rally + 3D Block + VoiceBox Tactical HUD)
 
-- **`Space`** — Start serve / next rally
+- **Clickable VoiceBox Bar (bottom-left):** Serve, Serve Order (`Auto/Float/Jump`), Spike Aim (`Auto/Cross/Line/Tip`), MB Block (`Read/Commit/StayBack`), Speed (`1.0x/0.5x/0.25x`), Hitbox, Arc, and Rematch
+- **`Space`** — Start serve / next rally / rematch
 - **`1`** — Matchup: **Medium vs Medium**
 - **`2`** — Matchup: **High vs High**
 - **`3`** — Matchup: **Medium vs High** (default)
 - **`C`** — Cycle Team A's 4th Flex Role (`Balanced: 2 WS` / `TwinTowers: 2 MB` / `TwinSetter: 2 S`)
 - **`B`** — Cycle MB Block Order (`Read` / `Commit` / `StayBack`)
 - **`H`** — Toggle 3D Block Hand Debug Hitboxes
-- **`S`** — Toggle Slow-Mo (`0.35x` / `1.0x`)
+- **`S`** — Cycle Speed (`1.0x` / `0.5x` / `0.25x`)
 - **`T`** — Toggle debug trajectory arc & landing ring
 
 ## CLI Commands (Build & Test)

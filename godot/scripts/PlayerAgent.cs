@@ -13,6 +13,7 @@ namespace Spiker.Godot;
 public partial class PlayerAgent : Node3D
 {
     public PlayerDef Def { get; private set; } = null!;
+    public PlayerMatchState? LiveState { get; private set; }
     public PhysicalProfile Profile { get; private set; }
     public CourtSide Side { get; private set; }
     public int RosterIndex { get; private set; }
@@ -24,11 +25,13 @@ public partial class PlayerAgent : Node3D
 
     private CollisionShape3D _blockCollider = null!;
     private MeshInstance3D _blockVisual = null!;
+    private Label3D _overheadLabel = null!;
     private Vector3 _moveTarget;
     private float _reactionTimer;
     private float _gravity = 9.81f;
     private bool _debugHitboxVisible = true;
     private BlockTuning _blockTuning = BlockTuning.Default;
+    private StaminaTuning _staminaTuning = StaminaTuning.Default;
 
     public void Initialize(
         PlayerDef def,
@@ -37,10 +40,14 @@ public partial class PlayerAgent : Node3D
         Vector3 startPos,
         Color teamColor,
         float gravity = 9.81f,
-        BlockTuning? blockTuning = null)
+        BlockTuning? blockTuning = null,
+        PlayerMatchState? liveState = null,
+        StaminaTuning? staminaTuning = null)
     {
         Def = def;
-        Profile = def.Stats.ToPhysicalProfile();
+        LiveState = liveState;
+        _staminaTuning = staminaTuning ?? StaminaTuning.Default;
+        Profile = (LiveState?.LiveStats ?? def.Stats).ToPhysicalProfile();
         Side = side;
         RosterIndex = rosterIndex;
         _gravity = gravity;
@@ -52,6 +59,20 @@ public partial class PlayerAgent : Node3D
 
         BuildVisuals(teamColor);
         BuildBlockHands(teamColor);
+        RefreshLabel();
+    }
+
+    public void RefreshProfile()
+    {
+        if (LiveState == null) return;
+        Profile = LiveState.LiveStats.ToPhysicalProfile();
+        RefreshLabel();
+    }
+
+    public void OnHitBall()
+    {
+        LiveState?.DrainStamina(_staminaTuning.HitCost);
+        RefreshProfile();
     }
 
     private void BuildVisuals(Color teamColor)
@@ -72,21 +93,38 @@ public partial class PlayerAgent : Node3D
         };
         AddChild(head);
 
-        var label = new Label3D
+        _overheadLabel = new Label3D
         {
             Text = Def.Name,
-            Position = new Vector3(0f, 2.08f, 0f),
+            Position = new Vector3(0f, 2.12f, 0f),
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
-            FontSize = 42,
+            FontSize = 38,
             OutlineSize = 8,
             Modulate = Colors.White
         };
-        AddChild(label);
+        AddChild(_overheadLabel);
+    }
+
+    private void RefreshLabel()
+    {
+        if (_overheadLabel == null) return;
+        if (LiveState == null)
+        {
+            _overheadLabel.Text = Def.Name;
+            return;
+        }
+
+        int pct = Mathf.RoundToInt(LiveState.StaminaRatio * 100f);
+        _overheadLabel.Text = $"{Def.Name} ({pct}%)";
+        _overheadLabel.Modulate = pct <= 35
+            ? new Color(1.0f, 0.35f, 0.30f)
+            : pct <= 65
+                ? new Color(1.0f, 0.86f, 0.35f)
+                : Colors.White;
     }
 
     private void BuildBlockHands(Color teamColor)
     {
-        // Real 3D block plane above the player's standing reach, tilted slightly downward into opponent's court.
         float tiltRad = Mathf.DegToRad(_blockTuning.PressTiltDegrees) * (int)Side;
         float handCenterY = Profile.StandingReach - _blockTuning.HandBoxHeightMeters * 0.25f;
         float forwardOffsetZ = -(int)Side * 0.18f;
@@ -154,6 +192,8 @@ public partial class PlayerAgent : Node3D
     public void TriggerJump(bool asBlock = false)
     {
         if (!IsGrounded) return;
+        LiveState?.DrainStamina(_staminaTuning.JumpCost);
+        RefreshProfile();
         Velocity = new Vector3(Velocity.X, Profile.JumpVelocity(_gravity), Velocity.Z);
         SetBlockActive(asBlock);
     }
