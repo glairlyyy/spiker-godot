@@ -20,7 +20,7 @@ Evolved from the JS/Three.js prototype (`glairlyyy/spiker`).
 
 ## Phase 1 Controls (4v4 Physics Volleyball + 3D Block + VoiceBox HUD)
 
-- **Clickable VoiceBox Bar (bottom-left):** Serve, Block Drill, Serve Order (`Auto/Float/Jump`), Spike Aim (`Auto/Cross/Line/Tip`), MB Block (`Read/Commit/StayBack`), Speed (`1.0x/0.5x/0.25x`), Camera (`Broadcast/BehindTeamA/NetSide/FreeOrbit`), Hitbox, Arc, and Rematch
+- **Clickable VoiceBox Bar (bottom-left):** Serve, Block Drill, Serve Order (`Auto/Float/Jump`), Spike Aim (`Auto/Cross/Line/Tip`), MB Block (`Read/Commit/StayBack`), Speed (`1.0x/0.5x/0.25x`), Camera (`Broadcast/BehindTeamA/NetSide/FreeOrbit`), Hitbox, Arc, AI Sight, and Rematch
 - **`Space`** — Start serve / next rally / rematch
 - **`1` / `2` / `3`** — Matchups: **Med vs Med** / **High vs High** / **Med vs High**
 - **`4`** — **Block Drill** (immediate set vs Double Block at the net)
@@ -30,6 +30,7 @@ Evolved from the JS/Three.js prototype (`glairlyyy/spiker`).
 - **`H`** — Toggle 3D Block Hand Debug Hitboxes
 - **`S`** — Cycle Speed (`1.0x` / `0.5x` / `0.25x`)
 - **`T`** — Toggle Intended (cyan) vs Actual (red) Aim Arcs + Error Delta line
+- **`G`** — Toggle **AI Sight** (live neon-green Perceived Landing Ring + `MINE!` / `SEAM?` / `DECOY!` / `FAKED!` overhead labels)
 
 ## CLI Commands (Build & Test)
 

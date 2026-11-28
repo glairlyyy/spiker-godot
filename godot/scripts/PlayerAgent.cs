@@ -35,11 +35,35 @@ public partial class PlayerAgent : Node3D
     private float _recoveryTimer;
     private float _gravity = 9.81f;
     private bool _debugHitboxVisible = true;
+    private bool _aiSightVisible = true;
+    private string _calloutTag = "";
+    private float _calloutTimer;
     private BlockTuning _blockTuning = BlockTuning.Default;
     private StaminaTuning _staminaTuning = StaminaTuning.Default;
     private const float MinTeammateSpacingMeters = 1.15f;
 
     public void SetTeammates(IReadOnlyList<PlayerAgent> teammates) => _teammates = teammates;
+
+    public void SetAiSightVisible(bool visible)
+    {
+        _aiSightVisible = visible;
+        RefreshLabel();
+    }
+
+    public void SetCalloutTag(string tag, float durationSec = 0.95f)
+    {
+        _calloutTag = tag;
+        _calloutTimer = durationSec;
+        RefreshLabel();
+    }
+
+    public void ClearCalloutTag()
+    {
+        if (string.IsNullOrEmpty(_calloutTag)) return;
+        _calloutTag = "";
+        _calloutTimer = 0f;
+        RefreshLabel();
+    }
 
     public void Initialize(
         PlayerDef def,
@@ -136,14 +160,30 @@ public partial class PlayerAgent : Node3D
         if (_overheadLabel == null) return;
         string rowTag = IsFrontRow ? "[F]" : "[B]";
         string diveTag = _recoveryTimer > 0f ? " DIVE" : "";
+        string sightTag = (_aiSightVisible && !string.IsNullOrEmpty(_calloutTag)) ? $" [{_calloutTag}]" : "";
+
         if (LiveState == null)
         {
-            _overheadLabel.Text = $"{rowTag} {Def.Name}{diveTag}";
+            _overheadLabel.Text = $"{rowTag} {Def.Name}{diveTag}{sightTag}";
             return;
         }
 
         int pct = Mathf.RoundToInt(LiveState.StaminaRatio * 100f);
-        _overheadLabel.Text = $"{rowTag} {Def.Name} ({pct}%){diveTag}";
+        _overheadLabel.Text = $"{rowTag} {Def.Name} ({pct}%){diveTag}{sightTag}";
+
+        if (!string.IsNullOrEmpty(sightTag))
+        {
+            _overheadLabel.Modulate = _calloutTag switch
+            {
+                "MINE!" => new Color(0.24f, 1.0f, 0.48f),
+                "DECOY!" => new Color(0.35f, 0.90f, 1.0f),
+                "FAKED!" => new Color(1.0f, 0.36f, 0.22f),
+                "SEAM?" => new Color(1.0f, 0.92f, 0.28f),
+                _ => Colors.White
+            };
+            return;
+        }
+
         _overheadLabel.Modulate = pct <= 35
             ? new Color(1.0f, 0.35f, 0.30f)
             : pct <= 65
@@ -238,6 +278,8 @@ public partial class PlayerAgent : Node3D
         Velocity = Vector3.Zero;
         _reactionTimer = 0f;
         _recoveryTimer = 0f;
+        _calloutTag = "";
+        _calloutTimer = 0f;
         if (_bodyVisualRoot != null) _bodyVisualRoot.Rotation = Vector3.Zero;
         SetBlockActive(false);
         RefreshLabel();
@@ -255,6 +297,16 @@ public partial class PlayerAgent : Node3D
     public override void _PhysicsProcess(double delta)
     {
         float dt = (float)delta;
+
+        if (_calloutTimer > 0f)
+        {
+            _calloutTimer = MathF.Max(0f, _calloutTimer - dt);
+            if (_calloutTimer <= 0f && !string.IsNullOrEmpty(_calloutTag))
+            {
+                _calloutTag = "";
+                RefreshLabel();
+            }
+        }
 
         if (_reactionTimer > 0f)
             _reactionTimer = MathF.Max(0f, _reactionTimer - dt);

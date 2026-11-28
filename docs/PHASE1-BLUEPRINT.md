@@ -27,3 +27,5 @@
 - **P1.3:** Real Aerodynamics (`Topspin` Magnus drop + `Float` lateral wobble) synced with analytical `SolvePassingThroughNet` — **DONE**
 - **P1.4:** `PlayerHabits` (`0..1`), `Commit` fake-out penalty, reaction-gated block jump, `Wit`-based blocker gap aiming — **DONE**
 - **P1.5:** Emergent `PlayRecognizer` + live `MatchBoxScore` (`K / B / A / D / E`) on HUD — **DONE**
+- **P1.6:** Real 3D Block Deflection Physics (`Stuff`, `SoftTouch`, sideways `ToolEdge`, and power-vs-`BlockStiffness` `Breakthrough`) — **DONE**
+- **P1.7:** Real-Input Perception AI (`Wit`-sampled live trajectory reading fooled by Magnus dip & Float wobble, `MINE!` / `SEAM?` receiver coordination, real MB `DECOY!` runs vs `Read`/`Commit` live-ball-velocity blockers, and `AI Sight [G]` overlay) — **DONE**

@@ -19,6 +19,7 @@ public partial class MatchHud : CanvasLayer
     public event Action? CameraCycled;
     public event Action? HitboxToggled;
     public event Action? ArcToggled;
+    public event Action? AiSightToggled;
     public event Action? RematchRequested;
 
     private Label _scoreboardLabel = null!;
@@ -27,6 +28,7 @@ public partial class MatchHud : CanvasLayer
     private Button _blockOrderBtn = null!;
     private Button _speedBtn = null!;
     private Button _cameraBtn = null!;
+    private Button _aiSightBtn = null!;
     private Button _rematchBtn = null!;
 
     public override void _Ready()
@@ -85,6 +87,10 @@ public partial class MatchHud : CanvasLayer
         arcBtn.Pressed += () => ArcToggled?.Invoke();
         hbox.AddChild(arcBtn);
 
+        _aiSightBtn = MakeVoiceBoxButton("Sight [G]: ON");
+        _aiSightBtn.Pressed += () => AiSightToggled?.Invoke();
+        hbox.AddChild(_aiSightBtn);
+
         _rematchBtn = MakeVoiceBoxButton("REMATCH", accent: true);
         _rematchBtn.Visible = false;
         _rematchBtn.Pressed += () => RematchRequested?.Invoke();
@@ -106,17 +112,19 @@ public partial class MatchHud : CanvasLayer
         CameraMode cameraMode,
         string statusLine,
         string detailLine,
-        string? boxScoreLine = null)
+        string? boxScoreLine = null,
+        bool aiSightOn = true)
     {
         _serveOrderBtn.Text = $"Serve: {ordersA.Serve}";
         _spikeOrderBtn.Text = $"Spike: {ordersA.SpikeAim}";
         _blockOrderBtn.Text = $"MB Block: {ordersA.MiddleBlock}";
         _speedBtn.Text = $"Speed: {speedScale:0.##}x";
         _cameraBtn.Text = $"Cam [V]: {cameraMode}";
+        _aiSightBtn.Text = aiSightOn ? "Sight [G]: ON" : "Sight [G]: OFF";
 
         string extra = string.IsNullOrEmpty(boxScoreLine) ? "" : $"\n{boxScoreLine}";
         _scoreboardLabel.Text =
-            $"KILL LINE   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({teamAComp})  [V] Camera\n" +
+            $"KILL LINE   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({teamAComp})  [V] Camera  [G] AI Sight\n" +
             $"{teamA.Name} (ROT {match.RotationA + 1}/4)   {match.ScoreA}  —  {match.ScoreB}   {teamB.Name} (ROT {match.RotationB + 1}/4)\n" +
             $"{statusLine}\n" +
             $"{detailLine}{extra}";

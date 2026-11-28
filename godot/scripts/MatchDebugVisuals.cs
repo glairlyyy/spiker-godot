@@ -13,6 +13,7 @@ namespace Spiker.Godot;
 public partial class MatchDebugVisuals : Node3D
 {
     public bool ArcsVisible { get; private set; } = true;
+    public bool AiSightVisible { get; private set; } = true;
 
     private CourtSpec _spec = CourtSpec.Default4v4;
     private MeshInstance3D _actualLine = null!;
@@ -20,7 +21,11 @@ public partial class MatchDebugVisuals : Node3D
     private MeshInstance3D _errorDeltaLine = null!;
     private MeshInstance3D _actualMarker = null!;
     private MeshInstance3D _intendedMarker = null!;
+    private MeshInstance3D _perceivedPrimaryMarker = null!;
+    private MeshInstance3D _perceivedSecondaryMarker = null!;
     private bool _hasActiveArc;
+    private bool _hasPerceivedPrimary;
+    private bool _hasPerceivedSecondary;
 
     public void Initialize(CourtSpec spec)
     {
@@ -91,6 +96,40 @@ public partial class MatchDebugVisuals : Node3D
             Visible = false
         };
         AddChild(_intendedMarker);
+
+        // AI Sight [G]: live neon-green ring showing where the receiver currently PERCEIVES the ball landing
+        _perceivedPrimaryMarker = new MeshInstance3D
+        {
+            Name = "PerceivedPrimaryMarker",
+            Mesh = new TorusMesh { InnerRadius = 0.24f, OuterRadius = 0.36f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.18f, 0.98f, 0.42f, 0.92f),
+                EmissionEnabled = true,
+                Emission = new Color(0.18f, 0.98f, 0.42f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        AddChild(_perceivedPrimaryMarker);
+
+        // AI Sight [G]: secondary yellow-green ring when a Seam ball causes two players to chase
+        _perceivedSecondaryMarker = new MeshInstance3D
+        {
+            Name = "PerceivedSecondaryMarker",
+            Mesh = new TorusMesh { InnerRadius = 0.18f, OuterRadius = 0.28f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.95f, 0.92f, 0.22f, 0.88f),
+                EmissionEnabled = true,
+                Emission = new Color(0.95f, 0.92f, 0.22f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        AddChild(_perceivedSecondaryMarker);
     }
 
     public bool ToggleArcs()
@@ -98,6 +137,34 @@ public partial class MatchDebugVisuals : Node3D
         ArcsVisible = !ArcsVisible;
         SyncVisibility();
         return ArcsVisible;
+    }
+
+    public bool ToggleAiSight()
+    {
+        AiSightVisible = !AiSightVisible;
+        SyncVisibility();
+        return AiSightVisible;
+    }
+
+    public void UpdatePerceivedSpots(Vec3? primarySpot, Vec3? secondarySpot = null)
+    {
+        _hasPerceivedPrimary = primarySpot.HasValue;
+        if (primarySpot.HasValue)
+            _perceivedPrimaryMarker.GlobalPosition = new Vector3(primarySpot.Value.X, 0.04f, primarySpot.Value.Z);
+
+        _hasPerceivedSecondary = secondarySpot.HasValue;
+        if (secondarySpot.HasValue)
+            _perceivedSecondaryMarker.GlobalPosition = new Vector3(secondarySpot.Value.X, 0.045f, secondarySpot.Value.Z);
+
+        SyncVisibility();
+    }
+
+    public void ClearPerceivedSpots()
+    {
+        _hasPerceivedPrimary = false;
+        _hasPerceivedSecondary = false;
+        _perceivedPrimaryMarker.Visible = false;
+        _perceivedSecondaryMarker.Visible = false;
     }
 
     public void Clear()
@@ -108,6 +175,7 @@ public partial class MatchDebugVisuals : Node3D
         _errorDeltaLine.Mesh = null;
         _actualMarker.Visible = false;
         _intendedMarker.Visible = false;
+        ClearPerceivedSpots();
     }
 
     public float DrawShotComparison(Vec3 from, ShotResult shot, float targetY, float effectiveGravity = -1f)
@@ -200,6 +268,8 @@ public partial class MatchDebugVisuals : Node3D
         _errorDeltaLine.Visible = show;
         _actualMarker.Visible = show;
         _intendedMarker.Visible = show && _intendedLine.Mesh != null;
+        _perceivedPrimaryMarker.Visible = AiSightVisible && _hasPerceivedPrimary;
+        _perceivedSecondaryMarker.Visible = AiSightVisible && _hasPerceivedSecondary;
     }
 
     private static ImmediateMesh BuildArcMesh(Vec3 from, Vec3 vel, float gravity)
