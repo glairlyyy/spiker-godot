@@ -94,6 +94,7 @@ public partial class MatchPocController : Node3D
             case Key.Key1: LoadMatchup(MatchupPreset.MedVsMed); break;
             case Key.Key2: LoadMatchup(MatchupPreset.HighVsHigh); break;
             case Key.Key3: LoadMatchup(MatchupPreset.MedVsHigh); break;
+            case Key.Key4: StartBlockDrill(); break;
             case Key.C:
                 _teamAComp = (TeamComp)(((int)_teamAComp + 1) % 3);
                 LoadMatchup(_preset);
@@ -363,28 +364,32 @@ public partial class MatchPocController : Node3D
         var attacker = agents[_attackerIdx];
         float horizDist = HorizontalDist(attacker.GlobalPosition, ballPos);
 
-        if (attacker.IsGrounded && horizDist < 1.3f && ballPos.Y > 2.2f && ballVel.Y < 2.5f)
+        // Trigger attacker jump as the set nears contact height
+        if (attacker.IsGrounded && horizDist < 1.45f && ballPos.Y > 2.15f && ballVel.Y < 2.8f)
             attacker.TriggerJump(asBlock: false);
 
+        // Trigger defending blockers proactively so their hands peak at the net as the spike arrives
         var (_, defAgents) = GetSide(Opposite(_activeSide));
-        if (!attacker.IsGrounded && ballPos.Y > 2.1f && ballVel.Y < 2.0f)
+        if (ballPos.Y > 2.15f && ballVel.Y < 2.8f)
         {
             foreach (int bIdx in _assignedBlockers)
             {
                 var blocker = defAgents[bIdx];
-                if (blocker.IsGrounded && MathF.Abs(blocker.GlobalPosition.X - ballPos.X) < 1.45f)
+                if (blocker.IsGrounded && MathF.Abs(blocker.GlobalPosition.X - ballPos.X) < 1.85f)
                     blocker.TriggerJump(asBlock: true);
             }
         }
 
-        if (horizDist <= 1.05f && ballPos.Y <= attacker.CurrentReachHeight + 0.15f && ballPos.Y >= 1.4f && ballVel.Y <= 1.2f)
+        if (horizDist <= 1.15f && ballPos.Y <= attacker.CurrentReachHeight + 0.18f && ballPos.Y >= 1.4f && ballVel.Y <= 1.2f)
         {
             attacker.OnHitBall();
             var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
             var orders = OrdersOf(_activeSide);
             var spikeVel = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders);
-            _ball.Launch(ballPos, spikeVel.ToGodot());
-            _touchCooldown = 0.22f;
+            _ball.Launch(ballPos, spikeVel.ToGodot(), trailColor: new Color(1.0f, 0.22f, 0.16f));
+            _touchCooldown = 0.20f;
+
+            SpawnImpactEffect(ballPos, "SPIKE!", new Color(1.0f, 0.28f, 0.20f));
 
             _activeSide = Opposite(_activeSide);
             _phase = RallyPhase.IncomingBall;
@@ -393,6 +398,53 @@ public partial class MatchPocController : Node3D
             _statusLine = $"{team.Name}: {attacker.Def.Name} SPIKES [{orders.SpikeAim}] ({spikeVel.Length():F1} m/s)";
             UpdateHud();
         }
+    }
+
+    private void StartBlockDrill()
+    {
+        if (_match.Winner.HasValue)
+            LoadMatchup(_preset);
+
+        ResetTeamPositions(_teamA, _agentsA);
+        ResetTeamPositions(_teamB, _agentsB);
+        _assignedBlockers.Clear();
+
+        // Pick Team A's primary WingSpiker dynamically by Role
+        int wsIdx = _teamA.Roster.ToList().FindIndex(p => p.Role == Role.WingSpiker);
+        if (wsIdx < 0) wsIdx = 0;
+
+        _activeSide = CourtSide.TeamA;
+        _attackerIdx = wsIdx;
+        _plannedTempo = AttackTempo.ThirdHigh;
+
+        var atkSpot = Formations.AttackSpot(_teamA, wsIdx, _spec);
+        var attacker = _agentsA[wsIdx];
+        attacker.TeleportTo(atkSpot.ToGodot());
+
+        // Position Team B's blockers right at the net facing the attacker for an immediate 3D block clash
+        var defPositions = _agentsB.Select(a => a.GlobalPosition.ToCore()).ToList();
+        var plan = BlockBrain.PlanBlocks(_teamB, defPositions, atkSpot, _spec, BlockOrder.Read, isCommitPhase: false, _blockTuning);
+        foreach (var b in plan)
+        {
+            _assignedBlockers.Add(b.PlayerIndex);
+            _agentsB[b.PlayerIndex].TeleportTo(b.TargetSpot.ToGodot());
+        }
+
+        // Launch a clean set directly into the attacker's jump contact window
+        var setFrom = Formations.SetterTargetZone(CourtSide.TeamA, _spec) with { Y = 2.2f };
+        var contactTarget = new Vec3(atkSpot.X, attacker.Profile.MaxReachHeight - _spec.BallRadius, atkSpot.Z);
+        var (setVel, _) = BallTrajectory.SolveForApexHeight(setFrom, contactTarget, contactTarget.Y + 1.15f, _spec.Gravity);
+
+        _ball.Launch(setFrom.ToGodot(), setVel.ToGodot(), trailColor: Colors.White);
+        DrawTrajectory(setFrom, setVel);
+        _landingMarker.GlobalPosition = new Vector3(contactTarget.X, 0.02f, contactTarget.Z);
+        _landingMarker.Visible = _showTrajectory;
+
+        _touchCooldown = 0.15f;
+        _phase = RallyPhase.Attacking;
+        _statusLine = "BLOCK DRILL — Live Set vs Double Block at the Net!";
+        _detailLine = "Press [S] for Slow-Mo (0.5x / 0.25x) to inspect the 3D hand hitbox collision!";
+        UpdateHud();
     }
 
     private void OnBlockHit(Vector3 worldPos, PlayerAgent blocker)
@@ -410,6 +462,20 @@ public partial class MatchPocController : Node3D
             _ball.LinearVelocity = new Vector3(v.X * 0.45f, MathF.Max(v.Y, 5.2f), v.Z * 0.45f);
         }
 
+        Color fxColor = kind switch
+        {
+            BlockContactKind.Stuff => new Color(1.0f, 0.20f, 0.16f),
+            BlockContactKind.SoftTouch => new Color(1.0f, 0.88f, 0.18f),
+            _ => Colors.White
+        };
+        string callout = kind switch
+        {
+            BlockContactKind.Stuff => "STUFF BLOCK!",
+            BlockContactKind.SoftTouch => "ONE TOUCH!",
+            _ => "BLOCK OUT!"
+        };
+        SpawnImpactEffect(worldPos, callout, fxColor);
+
         var vel = _ball.LinearVelocity;
         _activeSide = vel.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB;
         _phase = RallyPhase.IncomingBall;
@@ -418,6 +484,44 @@ public partial class MatchPocController : Node3D
         AssignReceiver(worldPos.ToCore(), vel.ToCore());
         _statusLine = $"BLOCK {kind.ToString().ToUpper()} by {blocker.Def.Name} ({blocker.Side})!";
         UpdateHud();
+    }
+
+    private void SpawnImpactEffect(Vector3 worldPos, string text, Color color)
+    {
+        var fxRoot = new Node3D { GlobalPosition = worldPos };
+        AddChild(fxRoot);
+
+        // Bright expanding impact ring
+        var ring = new MeshInstance3D
+        {
+            Mesh = new TorusMesh { InnerRadius = 0.22f, OuterRadius = 0.30f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = color,
+                EmissionEnabled = true,
+                Emission = color
+            }
+        };
+        fxRoot.AddChild(ring);
+
+        // Floating 3D text callout
+        var lbl = new Label3D
+        {
+            Text = text,
+            Position = new Vector3(0f, 0.45f, 0f),
+            Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            FontSize = 56,
+            OutlineSize = 10,
+            Modulate = color
+        };
+        fxRoot.AddChild(lbl);
+
+        var tween = CreateTween().SetParallel(true);
+        tween.TweenProperty(ring, "scale", new Vector3(2.8f, 2.8f, 2.8f), 0.35f);
+        tween.TweenProperty(lbl, "position:y", 1.25f, 0.95f);
+        tween.TweenProperty(lbl, "modulate:a", 0f, 0.95f);
+        tween.Chain().TweenCallback(Callable.From(() => fxRoot.QueueFree()));
     }
 
     private void OnFloorHit(Vector3 pos, bool isIn, CourtSide landedSide)
@@ -574,6 +678,10 @@ public partial class MatchPocController : Node3D
         var serveNowBtn = MakeVoiceBoxButton("SERVE [Space]", accent: true);
         serveNowBtn.Pressed += () => { if (_phase == RallyPhase.MatchOver) LoadMatchup(_preset); else StartServe(); };
         hbox.AddChild(serveNowBtn);
+
+        var blockDrillBtn = MakeVoiceBoxButton("BLOCK DRILL [4]");
+        blockDrillBtn.Pressed += StartBlockDrill;
+        hbox.AddChild(blockDrillBtn);
 
         _serveOrderBtn = MakeVoiceBoxButton("Serve: Auto");
         _serveOrderBtn.Pressed += CycleServeOrder;
