@@ -25,7 +25,7 @@ Evolved from the JS/Three.js prototype (`glairlyyy/spiker`).
 - **`1` / `2` / `3`** — Matchups: **Med vs Med** / **High vs High** / **Med vs High**
 - **`4`** — **Block Drill** (immediate set vs Double Block at the net)
 - **`C`** — Cycle Team A's 4th Flex Role (`Balanced: 2 WS` / `TwinTowers: 2 MB` / `TwinSetter: 2 S`)
-- **`V`** — Cycle Camera Mode (`Broadcast` / `BehindTeamA` / `NetSide` / `FreeOrbit` — drag mouse + scroll zoom)
+- **`V`** — Cycle Camera Mode (`FreeOrbit` [default: Right-drag + Scroll zoom] / `Broadcast` / `BehindTeamA` / `NetSide`)
 - **`B`** — Cycle MB Block Order (`Read` / `Commit` / `StayBack`)
 - **`H`** — Toggle 3D Block Hand Debug Hitboxes
 - **`S`** — Cycle Speed (`1.0x` / `0.5x` / `0.25x`)

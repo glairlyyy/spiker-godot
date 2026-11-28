@@ -13,30 +13,43 @@ public enum CameraMode
 
 /// <summary>
 /// 4-mode match camera controller scaled dynamically to CourtSpec:
-/// - Broadcast: elevated diagonal broadcast view
+/// - FreeOrbit (default): starts at the diagonal broadcast angle; right-click drag to orbit, scroll wheel to zoom
+/// - Broadcast: fixed elevated diagonal broadcast view
 /// - BehindTeamA: behind Team A's endline looking across the net
 /// - NetSide: tight net-level side view to inspect blocks &amp; top-tape clearance
-/// - FreeOrbit: right/left mouse drag to orbit, scroll wheel to zoom
 /// </summary>
 public partial class MatchCameraController : Node
 {
-    public CameraMode Mode { get; private set; } = CameraMode.Broadcast;
+    public CameraMode Mode { get; private set; } = CameraMode.FreeOrbit;
 
     private Camera3D _cam = null!;
     private CourtSpec _spec = CourtSpec.Default4v4;
     private Vector3 _targetPos;
     private Vector3 _targetLookAt;
 
-    private float _orbitYaw = 0.65f;
-    private float _orbitPitch = 0.42f;
-    private float _orbitDist = 14.5f;
+    private float _orbitYaw;
+    private float _orbitPitch;
+    private float _orbitDist;
     private bool _dragging;
 
     public void Initialize(Camera3D camera, CourtSpec spec)
     {
         _cam = camera;
         _spec = spec;
-        ApplyModeImmediate(CameraMode.Broadcast);
+        InitOrbitFromBroadcastFraming();
+        ApplyModeImmediate(CameraMode.FreeOrbit);
+    }
+
+    private void InitOrbitFromBroadcastFraming()
+    {
+        float hw = _spec.HalfWidth;
+        float hl = _spec.HalfLength;
+        Vector3 lookAt = new Vector3(0f, _spec.NetHeight * 0.45f, 0f);
+        Vector3 startPos = new Vector3(hw * 2.25f, hl * 0.80f, hl * 1.38f);
+        Vector3 offset = startPos - lookAt;
+        _orbitDist = offset.Length();
+        _orbitPitch = MathF.Asin(Mathf.Clamp(offset.Y / _orbitDist, -0.99f, 0.99f));
+        _orbitYaw = MathF.Atan2(offset.X, offset.Z);
     }
 
     public CameraMode CycleMode()
@@ -99,7 +112,7 @@ public partial class MatchCameraController : Node
 
         if (@event is InputEventMouseButton mb)
         {
-            if (mb.ButtonIndex == MouseButton.Right || mb.ButtonIndex == MouseButton.Left)
+            if (mb.ButtonIndex == MouseButton.Right)
                 _dragging = mb.Pressed;
             else if (mb.ButtonIndex == MouseButton.WheelUp && mb.Pressed)
             {
