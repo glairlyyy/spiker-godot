@@ -414,4 +414,30 @@ public static class RallyBrain
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.SpikeErrorConeMult, rng);
         return new ShotResult(idealVel, actualVel, aim);
     }
+
+    /// <summary>
+    /// Emergency high free ball sent safely across the net when a team is out of system or on Touch 3 away from the net.
+    /// </summary>
+    public static ShotResult ComputeFreeBall(
+        PlayerDef player,
+        Vec3 ballPos,
+        CourtSide sendingSide,
+        CourtSpec court,
+        Random rng,
+        MatchTuning? tuning = null)
+    {
+        var cfg = tuning ?? MatchTuning.Default;
+        var prof = player.Stats.ToPhysicalProfile();
+        float oppSign = -(int)sendingSide;
+
+        float usableHalfW = court.HalfWidth * (1f - cfg.ServeMarginWidthRatio);
+        float aimX = (float)(rng.NextDouble() * 2.0 - 1.0) * usableHalfW * 0.7f;
+        float aimZ = oppSign * (court.HalfLength * (0.55f + (float)rng.NextDouble() * 0.25f));
+        var aim = new Vec3(aimX, court.BallRadius, aimZ);
+
+        float safeNetY = court.NetHeight + cfg.FloatServeNetClearanceMeters * 1.45f;
+        var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(ballPos, aim, safeNetY, court.Gravity);
+        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.PassErrorConeMult, rng);
+        return new ShotResult(idealVel, actualVel, aim);
+    }
 }

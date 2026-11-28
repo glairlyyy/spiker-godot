@@ -12,11 +12,15 @@ public partial class VolleyballBody : RigidBody3D
     public event Action<Vector3, bool, CourtSide>? FloorHit;
     public event Action<Vector3>? NetHit;
     public event Action<Vector3, PlayerAgent>? BlockHit;
+    public event Action<Vector3, CourtSide>? NetCrossed;
+    public event Action<Vector3>? AntennaFault;
 
     private readonly CourtSpec _spec = CourtSpec.Default4v4;
     private bool _reportedFirstBounce;
+    private bool _reportedAntennaFault;
     private double _lastBlockTimeSec = -1.0;
     private double _launchTimeSec = -1.0;
+    private Vector3 _prevPos;
 
     private Node3D _visualRoot = null!;
     private MeshInstance3D _shadowDisc = null!;
@@ -137,6 +141,8 @@ public partial class VolleyballBody : RigidBody3D
         Freeze = false;
         Sleeping = false;
         _reportedFirstBounce = false;
+        _reportedAntennaFault = false;
+        _prevPos = startPos;
         _launchTimeSec = Time.GetTicksMsec() / 1000.0;
 
         // Jolt-safe teleport: update both Node3D transform and PhysicsServer3D body state
@@ -145,7 +151,6 @@ public partial class VolleyballBody : RigidBody3D
         PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.Transform, xform);
 
         LinearVelocity = initialVelocity;
-        // Default visible topspin perpendicular to travel direction if no explicit spin given
         Vector3 spin = angularVelocity ?? ComputeNaturalSpin(initialVelocity);
         AngularVelocity = spin;
         PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.LinearVelocity, initialVelocity);
@@ -162,6 +167,8 @@ public partial class VolleyballBody : RigidBody3D
     {
         Freeze = true;
         _reportedFirstBounce = false;
+        _reportedAntennaFault = false;
+        _prevPos = pos;
         var xform = new Transform3D(Basis.Identity, pos);
         GlobalTransform = xform;
         PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.Transform, xform);
@@ -176,14 +183,12 @@ public partial class VolleyballBody : RigidBody3D
         Vector3 horiz = new Vector3(vel.X, 0f, vel.Z);
         if (horiz.LengthSquared() < 0.1f)
             return new Vector3(4f, 0f, 0f);
-        // Right-hand cross with Up gives forward topspin axis
         Vector3 axis = horiz.Normalized().Cross(Vector3.Up).Normalized();
         return axis * Mathf.Clamp(vel.Length() * 1.1f, 4f, 26f);
     }
 
     public override void _PhysicsProcess(double delta)
     {
-        // Always update ground shadow directly underneath the ball
         Vector3 pos = GlobalPosition;
         float heightScale = Mathf.Clamp(1.15f - pos.Y * 0.12f, 0.45f, 1.15f);
         _shadowDisc.GlobalPosition = new Vector3(pos.X, 0.015f, pos.Z);
@@ -191,13 +196,31 @@ public partial class VolleyballBody : RigidBody3D
 
         if (Freeze) return;
 
-        // Update motion trail
+        // Detect crossing the net plane (Z = 0) for Antenna Out and Overpass detection
+        if (!_reportedFirstBounce && !_reportedAntennaFault
+            && MathF.Abs(_prevPos.Z) > 0.001f && MathF.Abs(pos.Z) > 0.001f
+            && MathF.Sign(_prevPos.Z) != MathF.Sign(pos.Z))
+        {
+            float frac = MathF.Abs(_prevPos.Z) / (MathF.Abs(_prevPos.Z) + MathF.Abs(pos.Z));
+            Vector3 crossPos = _prevPos.Lerp(pos, frac);
+            if (!_spec.IsBetweenAntennas(crossPos.X))
+            {
+                _reportedAntennaFault = true;
+                AntennaFault?.Invoke(crossPos);
+            }
+            else
+            {
+                CourtSide enteredSide = pos.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB;
+                NetCrossed?.Invoke(crossPos, enteredSide);
+            }
+        }
+        _prevPos = pos;
+
         _trailPoints.Enqueue(pos);
         while (_trailPoints.Count > MaxTrailPoints)
             _trailPoints.Dequeue();
         RebuildTrailMesh();
 
-        // Bulletproof fallback floor & out-of-arena detection so the ball can NEVER vanish or stall a rally!
         double elapsed = Time.GetTicksMsec() / 1000.0 - _launchTimeSec;
         if (!_reportedFirstBounce && elapsed > 0.12)
         {
