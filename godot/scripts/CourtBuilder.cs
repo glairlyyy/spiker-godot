@@ -11,11 +11,40 @@ public partial class CourtBuilder : Node3D
 {
     public CourtSpec Spec { get; private set; } = CourtSpec.Default4v4;
 
+    private Node3D _netVisualPivot = null!;
+    private float _netShakeAmp;
+    private float _netShakePhase;
+
     public override void _Ready()
     {
         BuildFloor();
         BuildLines();
         BuildNetAndPosts();
+    }
+
+    public void TriggerNetShake(float intensity = 0.14f)
+    {
+        _netShakeAmp = Mathf.Max(_netShakeAmp, intensity);
+        _netShakePhase = 0f;
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_netShakeAmp <= 0.001f || _netVisualPivot == null)
+            return;
+
+        float dt = (float)delta;
+        _netShakePhase += dt * 42f;
+        _netShakeAmp *= MathF.Exp(-dt * 6.5f);
+
+        float offsetZ = MathF.Sin(_netShakePhase) * _netShakeAmp;
+        _netVisualPivot.Position = new Vector3(0f, 0f, offsetZ);
+
+        if (_netShakeAmp <= 0.001f)
+        {
+            _netShakeAmp = 0f;
+            _netVisualPivot.Position = Vector3.Zero;
+        }
     }
 
     private void BuildFloor()
@@ -89,12 +118,15 @@ public partial class CourtBuilder : Node3D
             Position = new Vector3(0f, netCenterY, 0f)
         });
 
+        _netVisualPivot = new Node3D { Name = "NetVisualPivot" };
+        netBody.AddChild(_netVisualPivot);
+
         var netMat = new StandardMaterial3D
         {
             AlbedoColor = new Color(0.10f, 0.10f, 0.12f, 0.55f),
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha
         };
-        netBody.AddChild(new MeshInstance3D
+        _netVisualPivot.AddChild(new MeshInstance3D
         {
             Mesh = new BoxMesh { Size = new Vector3(netWidth, Spec.NetBandHeight, 0.02f) },
             Position = new Vector3(0f, netCenterY, 0f),
@@ -102,7 +134,7 @@ public partial class CourtBuilder : Node3D
         });
 
         // White top tape
-        netBody.AddChild(new MeshInstance3D
+        _netVisualPivot.AddChild(new MeshInstance3D
         {
             Mesh = new BoxMesh { Size = new Vector3(netWidth, 0.07f, 0.03f) },
             Position = new Vector3(0f, Spec.NetHeight - 0.035f, 0f),

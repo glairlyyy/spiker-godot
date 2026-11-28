@@ -31,7 +31,7 @@ public partial class VolleyballBody : RigidBody3D
         ContinuousCd = true;
         ContactMonitor = true;
         MaxContactsReported = 8;
-        LinearDamp = 0.06f;
+        LinearDamp = 0.0f;
         AngularDamp = 0.05f;
         CanSleep = false;
 

@@ -130,4 +130,37 @@ public static class BallTrajectory
 
         return perturbedDir * speed;
     }
+
+    /// <summary>
+    /// Returns boundary velocities around the perimeter of the Error Cone (e.g. 4 rays: +right, -right, +up, -up)
+    /// so visualizers can render the faint Error Cone envelope alongside the actual ball trajectory.
+    /// </summary>
+    public static Vec3[] GetErrorConeBoundaryVelocities(Vec3 idealVelocity, float coneHalfAngleDeg, int rays = 4)
+    {
+        float speed = idealVelocity.Length();
+        if (speed < 1e-5f || coneHalfAngleDeg <= 0f || rays <= 0)
+            return Array.Empty<Vec3>();
+
+        Vec3 dir = idealVelocity / speed;
+        Vec3 refUp = MathF.Abs(dir.Y) < 0.99f ? Vec3.Up : new Vec3(1f, 0f, 0f);
+        Vec3 right = Vec3.Cross(refUp, dir).Normalized();
+        Vec3 up = Vec3.Cross(dir, right).Normalized();
+
+        float angleRad = coneHalfAngleDeg * (MathF.PI / 180f);
+        float sinA = MathF.Sin(angleRad);
+        float cosA = MathF.Cos(angleRad);
+
+        var result = new Vec3[rays];
+        for (int i = 0; i < rays; i++)
+        {
+            float phi = (float)(i * 2.0 * System.Math.PI / rays);
+            Vec3 boundDir = (
+                dir * cosA
+                + right * (sinA * MathF.Cos(phi))
+                + up * (sinA * MathF.Sin(phi))
+            ).Normalized();
+            result[i] = boundDir * speed;
+        }
+        return result;
+    }
 }

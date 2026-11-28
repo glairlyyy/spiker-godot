@@ -24,8 +24,10 @@ public partial class MatchPocController : Node3D
     private readonly StaminaTuning _staminaTuning = StaminaTuning.Default;
     private readonly Random _rng = new();
 
+    private CourtBuilder _courtBuilder = null!;
     private VolleyballBody _ball = null!;
     private MeshInstance3D _trajectoryLine = null!;
+    private MeshInstance3D _coneEnvelopeLine = null!;
     private MeshInstance3D _landingMarker = null!;
     private Label _hudLabel = null!;
     private Button _serveOrderBtn = null!;
@@ -67,6 +69,7 @@ public partial class MatchPocController : Node3D
 
     public override void _Ready()
     {
+        _courtBuilder = GetNode<CourtBuilder>("../CourtBuilder");
         _ball = GetNode<VolleyballBody>("../VolleyballBody");
         _ball.FloorHit += OnFloorHit;
         _ball.NetHit += OnNetHit;
@@ -166,6 +169,7 @@ public partial class MatchPocController : Node3D
         _ball.ParkAt(servePos);
         _landingMarker.Visible = false;
         _trajectoryLine.Mesh = null;
+        _coneEnvelopeLine.Mesh = null;
 
         _statusLine = $"SET TO {_rules.PointsToWin} (WIN BY {_rules.MinLead}) — {_match.ServingSide} to serve";
         _detailLine = "Use the VoiceBox Tactical Bar below to change Team A Serve / Spike Aim / MB Block live!";
@@ -556,6 +560,8 @@ public partial class MatchPocController : Node3D
     private void OnNetHit(Vector3 pos)
     {
         if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
+        _courtBuilder.TriggerNetShake(0.16f);
+        SpawnImpactEffect(pos, "NET!", Colors.White);
         _detailLine = $"Ball clipped the NET at y={pos.Y:F2}m!";
         UpdateHud();
     }
@@ -612,22 +618,37 @@ public partial class MatchPocController : Node3D
     {
         _showTrajectory = !_showTrajectory;
         _trajectoryLine.Visible = _showTrajectory;
+        _coneEnvelopeLine.Visible = _showTrajectory;
         _landingMarker.Visible = _showTrajectory && _phase != RallyPhase.Ready;
         UpdateHud();
     }
 
     private void BuildDebugVisuals()
     {
+        // Line 1: Crisp actual ball trajectory
         _trajectoryLine = new MeshInstance3D
         {
             Name = "TrajectoryLine",
             MaterialOverride = new StandardMaterial3D
             {
                 ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = new Color(0.95f, 0.25f, 0.20f)
+                AlbedoColor = new Color(1.0f, 0.30f, 0.20f)
             }
         };
         AddChild(_trajectoryLine);
+
+        // Line 2: Faint translucent Error Cone area envelope (4 perimeter arcs)
+        _coneEnvelopeLine = new MeshInstance3D
+        {
+            Name = "ConeEnvelopeLine",
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.55f, 0.88f, 1.0f, 0.28f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            }
+        };
+        AddChild(_coneEnvelopeLine);
 
         _landingMarker = new MeshInstance3D
         {
@@ -644,19 +665,37 @@ public partial class MatchPocController : Node3D
         AddChild(_landingMarker);
     }
 
-    private void DrawTrajectory(Vec3 from, Vec3 vel)
+    private void DrawTrajectory(Vec3 from, Vec3 actualVel, float coneHalfAngleDeg = 4.5f)
     {
-        var mesh = new ImmediateMesh();
-        mesh.SurfaceBegin(Mesh.PrimitiveType.LineStrip);
+        // Actual ball path
+        var actualMesh = new ImmediateMesh();
+        actualMesh.SurfaceBegin(Mesh.PrimitiveType.LineStrip);
         for (int i = 0; i <= 45; i++)
         {
-            var p = BallTrajectory.PredictPosition(from, vel, i * 0.04f, _spec.Gravity);
+            var p = BallTrajectory.PredictPosition(from, actualVel, i * 0.04f, _spec.Gravity);
             if (p.Y < 0f && i > 0) break;
-            mesh.SurfaceAddVertex(p.ToGodot());
+            actualMesh.SurfaceAddVertex(p.ToGodot());
         }
-        mesh.SurfaceEnd();
-        _trajectoryLine.Mesh = mesh;
+        actualMesh.SurfaceEnd();
+        _trajectoryLine.Mesh = actualMesh;
         _trajectoryLine.Visible = _showTrajectory;
+
+        // Faint Error Cone perimeter rays (4 arcs showing the spread envelope around the trajectory)
+        var coneVels = BallTrajectory.GetErrorConeBoundaryVelocities(actualVel, coneHalfAngleDeg, rays: 4);
+        var coneMesh = new ImmediateMesh();
+        foreach (var cv in coneVels)
+        {
+            coneMesh.SurfaceBegin(Mesh.PrimitiveType.LineStrip);
+            for (int i = 0; i <= 35; i++)
+            {
+                var p = BallTrajectory.PredictPosition(from, cv, i * 0.04f, _spec.Gravity);
+                if (p.Y < 0f && i > 0) break;
+                coneMesh.SurfaceAddVertex(p.ToGodot());
+            }
+            coneMesh.SurfaceEnd();
+        }
+        _coneEnvelopeLine.Mesh = coneMesh;
+        _coneEnvelopeLine.Visible = _showTrajectory;
     }
 
     private void BuildVoiceBoxHud()
