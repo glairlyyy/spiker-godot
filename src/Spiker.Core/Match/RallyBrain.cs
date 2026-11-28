@@ -5,14 +5,6 @@ using Spiker.Core.Players;
 
 namespace Spiker.Core.Match;
 
-public enum AttackTempo
-{
-    FirstQuick,   // Fast 1st tempo (Front-Row MB, requires In-System + high stats)
-    SecondShoot,  // Medium-fast shoot to Front-Row wing
-    ThirdHigh,    // High safety ball (Out-of-System or raw stats)
-    BackRowPipe   // Back-Row 3m attack (legal FIVB jump behind Attack Line)
-}
-
 /// <summary>
 /// Centralized, data-driven tuning parameters for RallyBrain (no inline magic numbers).
 /// Can be serialized/loaded from JSON for rapid balance iteration.

@@ -7,13 +7,19 @@ public enum RecognizedPlayKind
     None,
     ServiceAce,
     LetAce,
+    SeamAce,
+    MinusTempoKill,
     FirstTempoKill,
+    SlideKill,
     PipeKill,
+    SetterDumpKill,
+    BackSetKill,
     TipKill,
     SpikeKill,
     StuffBlockKill,
     BlockOutTool,
-    OpponentError
+    OpponentError,
+    WhiffError
 }
 
 public readonly record struct RallyOutcomeContext(
@@ -25,7 +31,11 @@ public readonly record struct RallyOutcomeContext(
     bool WasBlockedOnFinalExchange,
     AttackTempo? LastAttackTempo,
     bool LastAttackWasTip,
-    bool WasFault
+    bool WasFault,
+    bool LastAttackWasDump = false,
+    bool LastAttackWasBackSet = false,
+    bool WasSeamServe = false,
+    bool WasMinusTempoWhiff = false
 );
 
 public readonly record struct RecognizedPlay(
@@ -40,39 +50,60 @@ public readonly record struct RecognizedPlay(
 /// </summary>
 public static class PlayRecognizer
 {
-    public static RecognizedPlay Recognize(RallyOutcomeContext ctx)
+    public static RecognizedPlay Recognize(RallyOutcomeContext ctx, PlayRecognitionTuning? tuning = null)
     {
+        var cfg = tuning ?? PlayRecognitionTuning.Default;
+
+        if (ctx.WasMinusTempoWhiff)
+            return new RecognizedPlay(RecognizedPlayKind.WhiffError, "WHIFF!", cfg.WhiffErrorMorale);
+
         if (ctx.WasFault)
-            return new RecognizedPlay(RecognizedPlayKind.OpponentError, "FAULT", 0f);
+            return new RecognizedPlay(RecognizedPlayKind.OpponentError, "FAULT", cfg.OpponentErrorMorale);
 
         // Opponent hit OUT without a block deflection -> unforced error
         if (!ctx.LandedInBounds)
         {
             if (ctx.WasBlockedOnFinalExchange && ctx.Winner != ctx.LastTouchSide)
-                return new RecognizedPlay(RecognizedPlayKind.BlockOutTool, "BLOCK-OUT (TOOL)!", 0.12f);
+                return new RecognizedPlay(RecognizedPlayKind.BlockOutTool, "BLOCK-OUT (TOOL)!", cfg.BlockOutToolMorale);
 
-            return new RecognizedPlay(RecognizedPlayKind.OpponentError, "OUT ERROR", 0f);
+            return new RecognizedPlay(RecognizedPlayKind.OpponentError, "OUT ERROR", cfg.OpponentErrorMorale);
         }
 
         // Ball landed IN on the loser's court
         if (ctx.WasServeOnly)
         {
-            return ctx.ClippedNetOnFinalFlight
-                ? new RecognizedPlay(RecognizedPlayKind.LetAce, "LET ACE!", 0.14f)
-                : new RecognizedPlay(RecognizedPlayKind.ServiceAce, "SERVICE ACE!", 0.12f);
+            if (ctx.ClippedNetOnFinalFlight)
+                return new RecognizedPlay(RecognizedPlayKind.LetAce, "LET ACE!", cfg.LetAceMorale);
+
+            return ctx.WasSeamServe
+                ? new RecognizedPlay(RecognizedPlayKind.SeamAce, "SEAM ACE!", cfg.SeamAceMorale)
+                : new RecognizedPlay(RecognizedPlayKind.ServiceAce, "SERVICE ACE!", cfg.ServiceAceMorale);
         }
 
         if (ctx.WasBlockedOnFinalExchange && ctx.Winner == ctx.LastTouchSide)
-            return new RecognizedPlay(RecognizedPlayKind.StuffBlockKill, "STUFF KILL!", 0.15f);
+            return new RecognizedPlay(RecognizedPlayKind.StuffBlockKill, "STUFF KILL!", cfg.StuffBlockKillMorale);
+
+        if (ctx.LastAttackWasDump)
+            return new RecognizedPlay(RecognizedPlayKind.SetterDumpKill, "SETTER DUMP!", cfg.SetterDumpKillMorale);
+
+        if (ctx.LastAttackTempo == AttackTempo.MinusTempo)
+            return new RecognizedPlay(RecognizedPlayKind.MinusTempoKill, "MINUS TEMPO!", cfg.MinusTempoKillMorale);
+
+        if (ctx.LastAttackTempo == AttackTempo.Slide)
+            return new RecognizedPlay(RecognizedPlayKind.SlideKill, "SLIDE KILL!", cfg.SlideKillMorale);
 
         if (ctx.LastAttackWasTip)
-            return new RecognizedPlay(RecognizedPlayKind.TipKill, "TIP KILL!", 0.10f);
+            return new RecognizedPlay(RecognizedPlayKind.TipKill, "TIP KILL!", cfg.TipKillMorale);
 
-        return ctx.LastAttackTempo switch
-        {
-            AttackTempo.FirstQuick => new RecognizedPlay(RecognizedPlayKind.FirstTempoKill, "1ST TEMPO KILL!", 0.14f),
-            AttackTempo.BackRowPipe => new RecognizedPlay(RecognizedPlayKind.PipeKill, "PIPE KILL!", 0.14f),
-            _ => new RecognizedPlay(RecognizedPlayKind.SpikeKill, "KILL!", 0.08f)
-        };
+        if (ctx.LastAttackTempo == AttackTempo.FirstQuick)
+            return new RecognizedPlay(RecognizedPlayKind.FirstTempoKill, "1ST TEMPO KILL!", cfg.FirstTempoKillMorale);
+
+        if (ctx.LastAttackTempo == AttackTempo.BackRowPipe)
+            return new RecognizedPlay(RecognizedPlayKind.PipeKill, "PIPE KILL!", cfg.PipeKillMorale);
+
+        if (ctx.LastAttackWasBackSet)
+            return new RecognizedPlay(RecognizedPlayKind.BackSetKill, "BACK-SET KILL!", cfg.BackSetKillMorale);
+
+        return new RecognizedPlay(RecognizedPlayKind.SpikeKill, "KILL!", cfg.SpikeKillMorale);
     }
 }
