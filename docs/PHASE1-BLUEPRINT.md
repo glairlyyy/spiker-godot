@@ -8,6 +8,11 @@
 - **Match Control:** Tactical + Role Orders (AI runs/jumps/spikes/blocks physically from Stats + Orders; Cards deferred to Phase 2)
 - **Phase 1 Visuals:** Capsule/Mannequin + visible Debug Hitboxes (block hand volume, dig reach, ball trajectory) — VRM models come after physics feel is locked
 
+## Core Design Pillar — Grounded Difficulty & Rare Element Impact
+
+- **Advanced tactics are physically hard to earn:** Running a 1st-Tempo Quick, Pipe, Jump Topspin Serve, or tight Read Block is not a free button — it requires an In-system pass, low Error Cone (`def`), fast arrival (`speed`), and tight timing (`wit`). Early/street matches naturally look raw (high 3rd-tempo balls, late blocks); elite squads earn advanced tactics through real stats & team chemistry.
+- **Element skills stay rare & high-impact:** Because 95% of the match is grounded, demanding real volleyball physics, Element skills do not need extra gimmick systems — when triggered, they briefly bend a real physical constraint (extreme Magnus spin/drop, block-breaking impulse, zero-delay read/dash) and immediately feel mythic on court.
+
 ## Stat → Physics Mapping
 
 | Stat (25–99) | Physical Property |
