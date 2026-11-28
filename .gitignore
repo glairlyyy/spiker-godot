@@ -1,0 +1,16 @@
+# Godot 4
+.godot/
+godot/.godot/
+*.translation
+
+# .NET / C#
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,24 @@
+; Engine configuration file.
+; Generated for Spite & Spike (Godot 4.4 .NET / C#).
+
+config_version=5
+
+[application]
+
+config/name="Spite & Spike"
+run/main_scene="res://scenes/MatchCourt.tscn"
+config/features=PackedStringArray("4.4", "C#", "Forward Plus")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+
+[dotnet]
+
+project/assembly_name="Spiker.Godot"
+
+[physics]
+
+3d/physics_engine="Jolt Physics"
+3d/default_gravity=9.81
