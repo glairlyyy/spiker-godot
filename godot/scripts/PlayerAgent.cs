@@ -1,12 +1,14 @@
 using Godot;
 using Spiker.Core.Court;
+using Spiker.Core.Match;
 using Spiker.Core.Players;
 
 namespace Spiker.Godot;
 
 /// <summary>
-/// M2 physical capsule player agent driven directly by Spiker.Core.Players.PhysicalProfile:
-/// reaction delay (Wit), run speed &amp; acceleration (Agility/Endurance), and jump velocity (Strength/Flexibility).
+/// Physical capsule player agent driven directly by Spiker.Core.Players.PhysicalProfile:
+/// reaction delay (Wit), run speed &amp; acceleration (Agility/Endurance), jump velocity (Strength/Flexibility),
+/// and a real 3D Block Hand Hitbox (AnimatableBody3D) activated when jumping to block.
 /// </summary>
 public partial class PlayerAgent : Node3D
 {
@@ -17,29 +19,43 @@ public partial class PlayerAgent : Node3D
 
     public Vector3 Velocity { get; private set; }
     public bool IsGrounded => GlobalPosition.Y <= 0.01f && Velocity.Y <= 0.01f;
+    public bool IsBlocking { get; private set; }
+    public AnimatableBody3D BlockHandsBody { get; private set; } = null!;
 
+    private CollisionShape3D _blockCollider = null!;
+    private MeshInstance3D _blockVisual = null!;
     private Vector3 _moveTarget;
     private float _reactionTimer;
     private float _gravity = 9.81f;
+    private bool _debugHitboxVisible = true;
+    private BlockTuning _blockTuning = BlockTuning.Default;
 
-    public void Initialize(PlayerDef def, CourtSide side, int rosterIndex, Vector3 startPos, Color teamColor, float gravity = 9.81f)
+    public void Initialize(
+        PlayerDef def,
+        CourtSide side,
+        int rosterIndex,
+        Vector3 startPos,
+        Color teamColor,
+        float gravity = 9.81f,
+        BlockTuning? blockTuning = null)
     {
         Def = def;
         Profile = def.Stats.ToPhysicalProfile();
         Side = side;
         RosterIndex = rosterIndex;
         _gravity = gravity;
+        _blockTuning = blockTuning ?? BlockTuning.Default;
 
         Name = def.Id;
         GlobalPosition = new Vector3(startPos.X, 0f, startPos.Z);
         _moveTarget = GlobalPosition;
 
         BuildVisuals(teamColor);
+        BuildBlockHands(teamColor);
     }
 
     private void BuildVisuals(Color teamColor)
     {
-        // Capsule body (~1.75m tall)
         var body = new MeshInstance3D
         {
             Mesh = new CapsuleMesh { Radius = 0.24f, Height = 1.45f },
@@ -48,7 +64,6 @@ public partial class PlayerAgent : Node3D
         };
         AddChild(body);
 
-        // Head sphere
         var head = new MeshInstance3D
         {
             Mesh = new SphereMesh { Radius = 0.17f, Height = 0.34f },
@@ -57,7 +72,6 @@ public partial class PlayerAgent : Node3D
         };
         AddChild(head);
 
-        // Role label above head
         var label = new Label3D
         {
             Text = Def.Name,
@@ -70,9 +84,64 @@ public partial class PlayerAgent : Node3D
         AddChild(label);
     }
 
-    /// <summary>
-    /// Assigns a new ground target XZ. Applies Wit-based reaction delay if the target moved significantly.
-    /// </summary>
+    private void BuildBlockHands(Color teamColor)
+    {
+        // Real 3D block plane above the player's standing reach, tilted slightly downward into opponent's court.
+        float tiltRad = Mathf.DegToRad(_blockTuning.PressTiltDegrees) * (int)Side;
+        float handCenterY = Profile.StandingReach - _blockTuning.HandBoxHeightMeters * 0.25f;
+        float forwardOffsetZ = -(int)Side * 0.18f;
+
+        BlockHandsBody = new AnimatableBody3D
+        {
+            Name = "BlockHands",
+            Position = new Vector3(0f, handCenterY, forwardOffsetZ),
+            Rotation = new Vector3(tiltRad, 0f, 0f),
+            SyncToPhysics = false,
+            PhysicsMaterialOverride = new PhysicsMaterial
+            {
+                Bounce = Profile.BlockStiffness,
+                Friction = 0.35f
+            }
+        };
+        BlockHandsBody.AddToGroup("block_hands");
+        BlockHandsBody.SetMeta("owner_agent", this);
+
+        var boxSize = new Vector3(
+            _blockTuning.HandBoxWidthMeters,
+            _blockTuning.HandBoxHeightMeters,
+            _blockTuning.HandBoxThicknessMeters
+        );
+
+        _blockCollider = new CollisionShape3D
+        {
+            Shape = new BoxShape3D { Size = boxSize },
+            Disabled = true
+        };
+        BlockHandsBody.AddChild(_blockCollider);
+
+        _blockVisual = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = boxSize },
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(teamColor.R, teamColor.G, teamColor.B, 0.42f),
+                EmissionEnabled = true,
+                Emission = teamColor * 0.45f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        BlockHandsBody.AddChild(_blockVisual);
+
+        AddChild(BlockHandsBody);
+    }
+
+    public void SetDebugHitboxVisible(bool visible)
+    {
+        _debugHitboxVisible = visible;
+        _blockVisual.Visible = IsBlocking && _debugHitboxVisible;
+    }
+
     public void SetMoveTarget(Vector3 target, bool applyReactionDelay)
     {
         var flatTarget = new Vector3(target.X, 0f, target.Z);
@@ -82,13 +151,11 @@ public partial class PlayerAgent : Node3D
         _moveTarget = flatTarget;
     }
 
-    /// <summary>
-    /// Triggers a physical jump using JumpVelocity derived from Strength + Flexibility.
-    /// </summary>
-    public void TriggerJump()
+    public void TriggerJump(bool asBlock = false)
     {
         if (!IsGrounded) return;
         Velocity = new Vector3(Velocity.X, Profile.JumpVelocity(_gravity), Velocity.Z);
+        SetBlockActive(asBlock);
     }
 
     public void TeleportTo(Vector3 pos)
@@ -97,11 +164,16 @@ public partial class PlayerAgent : Node3D
         _moveTarget = GlobalPosition;
         Velocity = Vector3.Zero;
         _reactionTimer = 0f;
+        SetBlockActive(false);
     }
 
-    /// <summary>
-    /// Current vertical contact reach (standing reach + current jump height).
-    /// </summary>
+    private void SetBlockActive(bool active)
+    {
+        IsBlocking = active;
+        _blockCollider.Disabled = !active;
+        _blockVisual.Visible = active && _debugHitboxVisible;
+    }
+
     public float CurrentReachHeight => Profile.StandingReach + GlobalPosition.Y;
 
     public override void _PhysicsProcess(double delta)
@@ -113,7 +185,6 @@ public partial class PlayerAgent : Node3D
 
         Vector3 vel = Velocity;
 
-        // Horizontal movement toward _moveTarget (only after reaction delay expires)
         if (_reactionTimer <= 0f)
         {
             Vector3 toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
@@ -133,13 +204,11 @@ public partial class PlayerAgent : Node3D
             }
         }
 
-        // Vertical jump physics
         if (!IsGrounded || vel.Y > 0f)
             vel.Y -= _gravity * dt;
 
         Vector3 nextPos = GlobalPosition + vel * dt;
 
-        // Keep player on their own side of the net (no crossing center line)
         float minNetClearance = 0.35f;
         if (Side == CourtSide.TeamA && nextPos.Z > -minNetClearance)
             nextPos.Z = -minNetClearance;
@@ -150,6 +219,8 @@ public partial class PlayerAgent : Node3D
         {
             nextPos.Y = 0f;
             vel.Y = 0f;
+            if (IsBlocking)
+                SetBlockActive(false);
         }
 
         GlobalPosition = nextPos;

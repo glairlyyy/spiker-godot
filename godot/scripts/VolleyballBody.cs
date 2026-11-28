@@ -5,23 +5,25 @@ namespace Spiker.Godot;
 
 /// <summary>
 /// Physical 3D volleyball (FIVB mass 0.27 kg, radius 0.105 m) with CCD enabled so high-speed spikes
-/// never tunnel through the net or block hands. Emits FloorHit and NetHit events.
+/// never tunnel through the net or block hands. Emits FloorHit, NetHit, and BlockHit events.
 /// </summary>
 public partial class VolleyballBody : RigidBody3D
 {
     public event Action<Vector3, bool, CourtSide>? FloorHit;
     public event Action<Vector3>? NetHit;
+    public event Action<Vector3, PlayerAgent>? BlockHit;
 
-    private CourtSpec _spec = CourtSpec.Default4v4;
+    private readonly CourtSpec _spec = CourtSpec.Default4v4;
     private bool _reportedFirstBounce;
+    private double _lastBlockTimeSec = -1.0;
 
     public override void _Ready()
     {
         Mass = 0.27f;
         ContinuousCd = true;
         ContactMonitor = true;
-        MaxContactsReported = 6;
-        LinearDamp = 0.08f; // Light air drag
+        MaxContactsReported = 8;
+        LinearDamp = 0.08f;
         AngularDamp = 0.1f;
 
         PhysicsMaterialOverride = new PhysicsMaterial
@@ -72,6 +74,19 @@ public partial class VolleyballBody : RigidBody3D
 
     private void OnBodyEntered(Node body)
     {
+        if (body.IsInGroup("block_hands"))
+        {
+            double now = Time.GetTicksMsec() / 1000.0;
+            if (now - _lastBlockTimeSec > 0.15 && body.HasMeta("owner_agent"))
+            {
+                _lastBlockTimeSec = now;
+                var blocker = body.GetMeta("owner_agent").As<PlayerAgent>();
+                if (blocker != null)
+                    BlockHit?.Invoke(GlobalPosition, blocker);
+            }
+            return;
+        }
+
         if (body.IsInGroup("court_net"))
         {
             NetHit?.Invoke(GlobalPosition);
