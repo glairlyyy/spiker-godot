@@ -27,8 +27,10 @@ public partial class MatchPocController : Node3D
     private CourtBuilder _courtBuilder = null!;
     private VolleyballBody _ball = null!;
     private MeshInstance3D _trajectoryLine = null!;
-    private MeshInstance3D _coneEnvelopeLine = null!;
+    private MeshInstance3D _intendedLine = null!;
+    private MeshInstance3D _errorDeltaLine = null!;
     private MeshInstance3D _landingMarker = null!;
+    private MeshInstance3D _intendedMarker = null!;
     private Label _hudLabel = null!;
     private Button _serveOrderBtn = null!;
     private Button _spikeOrderBtn = null!;
@@ -168,11 +170,13 @@ public partial class MatchPocController : Node3D
         var servePos = new Vector3(0.15f * _spec.HalfWidth * (int)_match.ServingSide, 1.5f, (int)_match.ServingSide * (_spec.HalfLength + _spec.BallRadius * 2.5f));
         _ball.ParkAt(servePos);
         _landingMarker.Visible = false;
+        _intendedMarker.Visible = false;
         _trajectoryLine.Mesh = null;
-        _coneEnvelopeLine.Mesh = null;
+        _intendedLine.Mesh = null;
+        _errorDeltaLine.Mesh = null;
 
         _statusLine = $"SET TO {_rules.PointsToWin} (WIN BY {_rules.MinLead}) — {_match.ServingSide} to serve";
-        _detailLine = "Use the VoiceBox Tactical Bar below to change Team A Serve / Spike Aim / MB Block live!";
+        _detailLine = "Cyan = Intended Aim | Red = Actual Path | Yellow = Aim Error";
         UpdateHud();
     }
 
@@ -204,16 +208,17 @@ public partial class MatchPocController : Node3D
 
         var liveDef = serverAgent.Def with { Stats = serverAgent.LiveState!.LiveStats };
         var from = new Vec3(0.15f * _spec.HalfWidth * (int)servingSide, _spec.NetHeight, (int)servingSide * (_spec.HalfLength + _spec.BallRadius * 2.5f));
-        var vel = RallyBrain.ComputeServe(liveDef, servingSide, _spec, _rng, orders: orders);
+        var shot = RallyBrain.ComputeServe(liveDef, servingSide, _spec, _rng, orders: orders);
 
-        _ball.Launch(from.ToGodot(), vel.ToGodot());
+        _ball.Launch(from.ToGodot(), shot.ActualVelocity.ToGodot(), trailColor: Colors.White);
         _touchCooldown = 0.25f;
 
         _activeSide = Opposite(servingSide);
         _phase = RallyPhase.IncomingBall;
-        AssignReceiver(from, vel);
+        float aimErr = DrawShotComparison(from, shot, targetY: _spec.BallRadius);
+        AssignReceiver(from, shot.ActualVelocity);
 
-        _statusLine = $"{servingTeam.Name}: {liveDef.Name} SERVES [{orders.Serve}] ({vel.Length():F1} m/s)";
+        _statusLine = $"{servingTeam.Name}: {liveDef.Name} SERVES [{orders.Serve}] ({shot.ActualVelocity.Length():F1} m/s | Aim Error: {aimErr:F2}m)";
         UpdateHud();
     }
 
@@ -245,16 +250,15 @@ public partial class MatchPocController : Node3D
         }
     }
 
-    private void AssignReceiver(Vec3 startPos, Vec3 startVel)
+    private void AssignReceiver(Vec3 startPos, Vec3 startVel, bool drawSimpleArc = false)
     {
-        DrawTrajectory(startPos, startVel);
+        if (drawSimpleArc)
+            DrawActualOnly(startPos, startVel);
+
         var pred = BallTrajectory.PredictLanding(startPos, startVel, targetY: 1.05f, gravity: _spec.Gravity);
         if (!pred.HasValue) return;
 
         var landPos = pred.Value.Position;
-        _landingMarker.GlobalPosition = new Vector3(landPos.X, 0.02f, landPos.Z);
-        _landingMarker.Visible = _showTrajectory;
-
         var (team, agents) = GetSide(_activeSide);
         var positions = agents.Select(a => a.GlobalPosition.ToCore()).ToList();
         _activePlayerIdx = RallyBrain.PickReceiver(team, positions, landPos);
@@ -277,11 +281,11 @@ public partial class MatchPocController : Node3D
         receiver.OnHitBall();
         _passerIdx = _activePlayerIdx;
         var livePasser = receiver.Def with { Stats = receiver.LiveState!.LiveStats };
-        var passVel = RallyBrain.ComputePass(livePasser, ballPos.ToCore(), _activeSide, _spec, _rng);
-        _ball.Launch(ballPos, passVel.ToGodot());
+        var shot = RallyBrain.ComputePass(livePasser, ballPos.ToCore(), _activeSide, _spec, _rng);
+        _ball.Launch(ballPos, shot.ActualVelocity.ToGodot(), trailColor: Colors.White);
         _touchCooldown = 0.22f;
 
-        var passPred = BallTrajectory.PredictLanding(ballPos.ToCore(), passVel, targetY: 2.0f, gravity: _spec.Gravity);
+        var passPred = BallTrajectory.PredictLanding(ballPos.ToCore(), shot.ActualVelocity, targetY: 2.0f, gravity: _spec.Gravity);
         var setSpot = passPred?.Position ?? Formations.SetterTargetZone(_activeSide, _spec);
         bool inSystem = RallyBrain.IsInSystem(setSpot, _activeSide, _spec);
 
@@ -295,12 +299,10 @@ public partial class MatchPocController : Node3D
 
         AssignDefendingBlocks(Opposite(_activeSide), atkSpot, isCommitPhase: true);
 
-        DrawTrajectory(ballPos.ToCore(), passVel);
-        _landingMarker.GlobalPosition = new Vector3(setSpot.X, 0.02f, setSpot.Z);
-        _landingMarker.Visible = _showTrajectory;
+        float aimErr = DrawShotComparison(ballPos.ToCore(), shot, targetY: 2.0f);
 
         _phase = RallyPhase.Setting;
-        _statusLine = $"{team.Name}: {receiver.Def.Name} PASS ({(inSystem ? "IN-SYSTEM" : "OUT-OF-SYSTEM")})";
+        _statusLine = $"{team.Name}: {receiver.Def.Name} PASS ({(inSystem ? "IN-SYSTEM" : "OUT-OF-SYSTEM")} | Err {aimErr:F2}m)";
         _detailLine = $"Setter: {team.Roster[_setterIdx].Name} → {team.Roster[_attackerIdx].Name} ({_plannedTempo})";
         UpdateHud();
     }
@@ -321,13 +323,13 @@ public partial class MatchPocController : Node3D
         var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
 
         var atkSpot = Formations.AttackSpot(team, _attackerIdx, _spec);
-        var (setVel, contactTarget, _) = RallyBrain.ComputeSet(
+        var (shot, contactTarget, _) = RallyBrain.ComputeSet(
             liveSetter, liveAttacker, ballPos.ToCore(), atkSpot, _plannedTempo, _spec, _rng);
 
-        _ball.Launch(ballPos, setVel.ToGodot());
+        _ball.Launch(ballPos, shot.ActualVelocity.ToGodot(), trailColor: Colors.White);
         _touchCooldown = 0.22f;
 
-        var pred = BallTrajectory.PredictLanding(ballPos.ToCore(), setVel, targetY: contactTarget.Y - 0.1f, gravity: _spec.Gravity);
+        var pred = BallTrajectory.PredictLanding(ballPos.ToCore(), shot.ActualVelocity, targetY: contactTarget.Y - 0.1f, gravity: _spec.Gravity);
         var intercept = pred?.Position ?? contactTarget;
         attacker.SetMoveTarget(intercept.ToGodot(), applyReactionDelay: false);
 
@@ -337,12 +339,10 @@ public partial class MatchPocController : Node3D
 
         AssignDefendingBlocks(Opposite(_activeSide), intercept, isCommitPhase: false);
 
-        DrawTrajectory(ballPos.ToCore(), setVel);
-        _landingMarker.GlobalPosition = new Vector3(intercept.X, 0.02f, intercept.Z);
-        _landingMarker.Visible = _showTrajectory;
+        float aimErr = DrawShotComparison(ballPos.ToCore(), shot, targetY: contactTarget.Y - 0.1f);
 
         _phase = RallyPhase.Attacking;
-        _statusLine = $"{team.Name}: {setter.Def.Name} SETS {_plannedTempo} → {attacker.Def.Name}";
+        _statusLine = $"{team.Name}: {setter.Def.Name} SETS {_plannedTempo} → {attacker.Def.Name} (Err {aimErr:F2}m)";
         UpdateHud();
     }
 
@@ -368,11 +368,9 @@ public partial class MatchPocController : Node3D
         var attacker = agents[_attackerIdx];
         float horizDist = HorizontalDist(attacker.GlobalPosition, ballPos);
 
-        // Trigger attacker jump as the set nears contact height
         if (attacker.IsGrounded && horizDist < 1.45f && ballPos.Y > 2.15f && ballVel.Y < 2.8f)
             attacker.TriggerJump(asBlock: false);
 
-        // Trigger defending blockers proactively so their hands peak at the net as the spike arrives
         var (_, defAgents) = GetSide(Opposite(_activeSide));
         if (ballPos.Y > 2.15f && ballVel.Y < 2.8f)
         {
@@ -389,17 +387,18 @@ public partial class MatchPocController : Node3D
             attacker.OnHitBall();
             var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
             var orders = OrdersOf(_activeSide);
-            var spikeVel = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders);
-            _ball.Launch(ballPos, spikeVel.ToGodot(), trailColor: new Color(1.0f, 0.22f, 0.16f));
+            var shot = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders);
+            _ball.Launch(ballPos, shot.ActualVelocity.ToGodot(), trailColor: new Color(1.0f, 0.22f, 0.16f));
             _touchCooldown = 0.20f;
 
             SpawnImpactEffect(ballPos, "SPIKE!", new Color(1.0f, 0.28f, 0.20f));
 
             _activeSide = Opposite(_activeSide);
             _phase = RallyPhase.IncomingBall;
-            AssignReceiver(ballPos.ToCore(), spikeVel);
+            float aimErr = DrawShotComparison(ballPos.ToCore(), shot, targetY: _spec.BallRadius);
+            AssignReceiver(ballPos.ToCore(), shot.ActualVelocity);
 
-            _statusLine = $"{team.Name}: {attacker.Def.Name} SPIKES [{orders.SpikeAim}] ({spikeVel.Length():F1} m/s)";
+            _statusLine = $"{team.Name}: {attacker.Def.Name} SPIKES [{orders.SpikeAim}] ({shot.ActualVelocity.Length():F1} m/s | Aim Error: {aimErr:F2}m)";
             UpdateHud();
         }
     }
@@ -440,7 +439,7 @@ public partial class MatchPocController : Node3D
         var (setVel, _) = BallTrajectory.SolveForApexHeight(setFrom, contactTarget, contactTarget.Y + 1.15f, _spec.Gravity);
 
         _ball.Launch(setFrom.ToGodot(), setVel.ToGodot(), trailColor: Colors.White);
-        DrawTrajectory(setFrom, setVel);
+        DrawActualOnly(setFrom, setVel);
         _landingMarker.GlobalPosition = new Vector3(contactTarget.X, 0.02f, contactTarget.Z);
         _landingMarker.Visible = _showTrajectory;
 
@@ -485,7 +484,7 @@ public partial class MatchPocController : Node3D
         _phase = RallyPhase.IncomingBall;
         _touchCooldown = 0.15f;
 
-        AssignReceiver(worldPos.ToCore(), vel.ToCore());
+        AssignReceiver(worldPos.ToCore(), vel.ToCore(), drawSimpleArc: true);
         _statusLine = $"BLOCK {kind.ToString().ToUpper()} by {blocker.Def.Name} ({blocker.Side})!";
         UpdateHud();
     }
@@ -618,84 +617,143 @@ public partial class MatchPocController : Node3D
     {
         _showTrajectory = !_showTrajectory;
         _trajectoryLine.Visible = _showTrajectory;
-        _coneEnvelopeLine.Visible = _showTrajectory;
+        _intendedLine.Visible = _showTrajectory;
+        _errorDeltaLine.Visible = _showTrajectory;
         _landingMarker.Visible = _showTrajectory && _phase != RallyPhase.Ready;
+        _intendedMarker.Visible = _showTrajectory && _phase != RallyPhase.Ready;
         UpdateHud();
     }
 
     private void BuildDebugVisuals()
     {
-        // Line 1: Crisp actual ball trajectory
+        // Actual ball path (crisp red)
         _trajectoryLine = new MeshInstance3D
         {
             Name = "TrajectoryLine",
             MaterialOverride = new StandardMaterial3D
             {
                 ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = new Color(1.0f, 0.30f, 0.20f)
+                AlbedoColor = new Color(1.0f, 0.28f, 0.18f)
             }
         };
         AddChild(_trajectoryLine);
 
-        // Line 2: Faint translucent Error Cone area envelope (4 perimeter arcs)
-        _coneEnvelopeLine = new MeshInstance3D
+        // Intended aim path (faint cyan)
+        _intendedLine = new MeshInstance3D
         {
-            Name = "ConeEnvelopeLine",
+            Name = "IntendedLine",
             MaterialOverride = new StandardMaterial3D
             {
                 ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = new Color(0.55f, 0.88f, 1.0f, 0.28f),
+                AlbedoColor = new Color(0.35f, 0.85f, 1.0f, 0.45f),
                 Transparency = BaseMaterial3D.TransparencyEnum.Alpha
             }
         };
-        AddChild(_coneEnvelopeLine);
+        AddChild(_intendedLine);
 
-        _landingMarker = new MeshInstance3D
+        // Floor error connector from Intended -> Actual (bright yellow)
+        _errorDeltaLine = new MeshInstance3D
         {
-            Name = "LandingMarker",
-            Mesh = new CylinderMesh { TopRadius = 0.28f, BottomRadius = 0.28f, Height = 0.02f },
+            Name = "ErrorDeltaLine",
             MaterialOverride = new StandardMaterial3D
             {
                 ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = new Color(0.95f, 0.25f, 0.20f, 0.85f),
+                AlbedoColor = new Color(1.0f, 0.90f, 0.15f)
+            }
+        };
+        AddChild(_errorDeltaLine);
+
+        // Actual landing ring (red)
+        _landingMarker = new MeshInstance3D
+        {
+            Name = "LandingMarker",
+            Mesh = new CylinderMesh { TopRadius = 0.26f, BottomRadius = 0.26f, Height = 0.02f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(1.0f, 0.25f, 0.18f, 0.85f),
                 Transparency = BaseMaterial3D.TransparencyEnum.Alpha
             },
             Visible = false
         };
         AddChild(_landingMarker);
+
+        // Intended aim ring (faint cyan)
+        _intendedMarker = new MeshInstance3D
+        {
+            Name = "IntendedMarker",
+            Mesh = new CylinderMesh { TopRadius = 0.32f, BottomRadius = 0.32f, Height = 0.015f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.35f, 0.85f, 1.0f, 0.55f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        AddChild(_intendedMarker);
     }
 
-    private void DrawTrajectory(Vec3 from, Vec3 actualVel, float coneHalfAngleDeg = 4.5f)
+    private float DrawShotComparison(Vec3 from, ShotResult shot, float targetY)
     {
-        // Actual ball path
-        var actualMesh = new ImmediateMesh();
-        actualMesh.SurfaceBegin(Mesh.PrimitiveType.LineStrip);
-        for (int i = 0; i <= 45; i++)
-        {
-            var p = BallTrajectory.PredictPosition(from, actualVel, i * 0.04f, _spec.Gravity);
-            if (p.Y < 0f && i > 0) break;
-            actualMesh.SurfaceAddVertex(p.ToGodot());
-        }
-        actualMesh.SurfaceEnd();
-        _trajectoryLine.Mesh = actualMesh;
+        _trajectoryLine.Mesh = BuildArcMesh(from, shot.ActualVelocity);
+        _intendedLine.Mesh = BuildArcMesh(from, shot.IdealVelocity);
+        _trajectoryLine.Visible = _showTrajectory;
+        _intendedLine.Visible = _showTrajectory;
+
+        var intendedPred = BallTrajectory.PredictLanding(from, shot.IdealVelocity, targetY, _spec.Gravity);
+        var actualPred = BallTrajectory.PredictLanding(from, shot.ActualVelocity, targetY, _spec.Gravity);
+
+        Vec3 intendedSpot = intendedPred?.Position ?? shot.AimPoint;
+        Vec3 actualSpot = actualPred?.Position ?? shot.AimPoint;
+
+        _intendedMarker.GlobalPosition = new Vector3(intendedSpot.X, 0.018f, intendedSpot.Z);
+        _landingMarker.GlobalPosition = new Vector3(actualSpot.X, 0.024f, actualSpot.Z);
+        _intendedMarker.Visible = _showTrajectory;
+        _landingMarker.Visible = _showTrajectory;
+
+        // Draw yellow connector line on floor from Intended -> Actual
+        var errMesh = new ImmediateMesh();
+        errMesh.SurfaceBegin(Mesh.PrimitiveType.Lines);
+        errMesh.SurfaceAddVertex(new Vector3(intendedSpot.X, 0.04f, intendedSpot.Z));
+        errMesh.SurfaceAddVertex(new Vector3(actualSpot.X, 0.04f, actualSpot.Z));
+        errMesh.SurfaceEnd();
+        _errorDeltaLine.Mesh = errMesh;
+        _errorDeltaLine.Visible = _showTrajectory;
+
+        float dx = actualSpot.X - intendedSpot.X;
+        float dz = actualSpot.Z - intendedSpot.Z;
+        return MathF.Sqrt(dx * dx + dz * dz);
+    }
+
+    private void DrawActualOnly(Vec3 from, Vec3 actualVel)
+    {
+        _trajectoryLine.Mesh = BuildArcMesh(from, actualVel);
+        _intendedLine.Mesh = null;
+        _errorDeltaLine.Mesh = null;
+        _intendedMarker.Visible = false;
         _trajectoryLine.Visible = _showTrajectory;
 
-        // Faint Error Cone perimeter rays (4 arcs showing the spread envelope around the trajectory)
-        var coneVels = BallTrajectory.GetErrorConeBoundaryVelocities(actualVel, coneHalfAngleDeg, rays: 4);
-        var coneMesh = new ImmediateMesh();
-        foreach (var cv in coneVels)
+        var pred = BallTrajectory.PredictLanding(from, actualVel, _spec.BallRadius, _spec.Gravity);
+        if (pred.HasValue)
         {
-            coneMesh.SurfaceBegin(Mesh.PrimitiveType.LineStrip);
-            for (int i = 0; i <= 35; i++)
-            {
-                var p = BallTrajectory.PredictPosition(from, cv, i * 0.04f, _spec.Gravity);
-                if (p.Y < 0f && i > 0) break;
-                coneMesh.SurfaceAddVertex(p.ToGodot());
-            }
-            coneMesh.SurfaceEnd();
+            _landingMarker.GlobalPosition = new Vector3(pred.Value.Position.X, 0.024f, pred.Value.Position.Z);
+            _landingMarker.Visible = _showTrajectory;
         }
-        _coneEnvelopeLine.Mesh = coneMesh;
-        _coneEnvelopeLine.Visible = _showTrajectory;
+    }
+
+    private ImmediateMesh BuildArcMesh(Vec3 from, Vec3 vel)
+    {
+        var mesh = new ImmediateMesh();
+        mesh.SurfaceBegin(Mesh.PrimitiveType.LineStrip);
+        for (int i = 0; i <= 45; i++)
+        {
+            var p = BallTrajectory.PredictPosition(from, vel, i * 0.04f, _spec.Gravity);
+            if (p.Y < 0f && i > 0) break;
+            mesh.SurfaceAddVertex(p.ToGodot());
+        }
+        mesh.SurfaceEnd();
+        return mesh;
     }
 
     private void BuildVoiceBoxHud()

@@ -52,6 +52,12 @@ public sealed record MatchTuning(
     public static readonly MatchTuning Default = new();
 }
 
+public readonly record struct ShotResult(
+    Vec3 IdealVelocity,
+    Vec3 ActualVelocity,
+    Vec3 AimPoint
+);
+
 /// <summary>
 /// Pure C# volleyball decision brain driven by MatchTuning &amp; FormationConfig (zero hardcoded literals).
 /// </summary>
@@ -171,7 +177,7 @@ public static class RallyBrain
     }
 
     /// <summary>
-    /// Dynamically picks a server from the team roster (prefers a WingSpiker, never hardcodes an index).
+    /// Dynamically picks a server from the team roster by rotation step.
     /// </summary>
     public static int PickServer(TeamDef team, int rotationStep = 0)
     {
@@ -179,7 +185,7 @@ public static class RallyBrain
         return idx;
     }
 
-    public static Vec3 ComputeServe(
+    public static ShotResult ComputeServe(
         PlayerDef server,
         CourtSide servingSide,
         CourtSpec court,
@@ -214,12 +220,12 @@ public static class RallyBrain
         if (spd > prof.MaxServeSpeed)
             idealVel = idealVel * (prof.MaxServeSpeed / spd);
 
-        // Jump serve carries higher risk (wider Error Cone) than a controlled Float serve
         float coneMult = useJumpServe ? cfg.ServeErrorConeMult * 1.25f : cfg.ServeErrorConeMult * 0.85f;
-        return BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * coneMult, rng);
+        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * coneMult, rng);
+        return new ShotResult(idealVel, actualVel, aim);
     }
 
-    public static Vec3 ComputePass(
+    public static ShotResult ComputePass(
         PlayerDef passer,
         Vec3 ballPos,
         CourtSide side,
@@ -232,10 +238,11 @@ public static class RallyBrain
         var prof = passer.Stats.ToPhysicalProfile();
         var target = Formations.SetterTargetZone(side, court, formation) with { Y = cfg.PassTargetHeight };
         var (idealVel, _) = BallTrajectory.SolveForApexHeight(ballPos, target, apexHeight: cfg.PassApexHeight, gravity: court.Gravity);
-        return BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.PassErrorConeMult, rng);
+        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.PassErrorConeMult, rng);
+        return new ShotResult(idealVel, actualVel, target);
     }
 
-    public static (Vec3 Velocity, Vec3 ContactTarget, float FlightTime) ComputeSet(
+    public static (ShotResult Shot, Vec3 ContactTarget, float FlightTime) ComputeSet(
         PlayerDef setter,
         PlayerDef attacker,
         Vec3 ballPos,
@@ -261,10 +268,10 @@ public static class RallyBrain
         var (idealVel, flightTime) = BallTrajectory.SolveForApexHeight(ballPos, contactTarget, apex, court.Gravity);
         float coneMult = setter.Role == Role.Setter ? cfg.SetterErrorConeMult : cfg.EmergencySetterErrorConeMult;
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, setterProf.ErrorConeDeg * coneMult, rng);
-        return (actualVel, contactTarget, flightTime);
+        return (new ShotResult(idealVel, actualVel, contactTarget), contactTarget, flightTime);
     }
 
-    public static Vec3 ComputeSpike(
+    public static ShotResult ComputeSpike(
         PlayerDef attacker,
         Vec3 contactPos,
         CourtSide attackingSide,
@@ -286,14 +293,14 @@ public static class RallyBrain
         if (chosenAim == SpikeAimOrder.Auto)
             chosenAim = rng.NextDouble() < 0.72 ? SpikeAimOrder.Cross : SpikeAimOrder.Line;
 
-        // Soft feint tip right over the block into short mid-court
         if (chosenAim == SpikeAimOrder.Tip)
         {
             float tipX = contactPos.X * 0.65f;
             float tipZ = oppSign * (court.AttackLineDistance * 0.85f);
             var tipAim = new Vec3(tipX, court.BallRadius, tipZ);
             var (tipVel, _) = BallTrajectory.SolveForApexHeight(contactPos, tipAim, MathF.Max(contactPos.Y + 0.45f, court.NetHeight + 0.95f), court.Gravity);
-            return BallTrajectory.ApplyErrorCone(tipVel, prof.ErrorConeDeg * 0.65f, rng);
+            var actualTip = BallTrajectory.ApplyErrorCone(tipVel, prof.ErrorConeDeg * 0.65f, rng);
+            return new ShotResult(tipVel, actualTip, tipAim);
         }
 
         float aimX = chosenAim == SpikeAimOrder.Line
@@ -308,7 +315,8 @@ public static class RallyBrain
         if (contactPos.Y < court.NetHeight + court.BallRadius)
         {
             var (lobVel, _) = BallTrajectory.SolveForApexHeight(contactPos, aim, court.NetHeight + cfg.FloatServeApexOverNet, court.Gravity);
-            return BallTrajectory.ApplyErrorCone(lobVel, prof.ErrorConeDeg * cfg.PassErrorConeMult, rng);
+            var actualLob = BallTrajectory.ApplyErrorCone(lobVel, prof.ErrorConeDeg * cfg.PassErrorConeMult, rng);
+            return new ShotResult(lobVel, actualLob, aim);
         }
 
         float dist = Vec3.Distance(contactPos, aim);
@@ -316,6 +324,7 @@ public static class RallyBrain
         float flightTime = System.Math.Clamp(dist / desiredSpeed, cfg.SpikeMinFlightSec, cfg.SpikeMaxFlightSec);
 
         var idealVel = BallTrajectory.SolveForFlightTime(contactPos, aim, flightTime, court.Gravity);
-        return BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.SpikeErrorConeMult, rng);
+        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.SpikeErrorConeMult, rng);
+        return new ShotResult(idealVel, actualVel, aim);
     }
 }

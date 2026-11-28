@@ -57,12 +57,12 @@ public class MatchStateTests
         var hitter = TeamPresets.CreateHigh(CourtSide.TeamA).Roster[2];
         var contact = new Vec3(-2.6f, 3.0f, -0.8f);
 
-        var crossVel = RallyBrain.ComputeSpike(hitter, contact, CourtSide.TeamA, court, new Random(1), orders: new TeamOrders(SpikeAim: SpikeAimOrder.Cross));
-        var tipVel = RallyBrain.ComputeSpike(hitter, contact, CourtSide.TeamA, court, new Random(1), orders: new TeamOrders(SpikeAim: SpikeAimOrder.Tip));
-        Assert.True(tipVel.Length() < crossVel.Length());
+        var crossShot = RallyBrain.ComputeSpike(hitter, contact, CourtSide.TeamA, court, new Random(1), orders: new TeamOrders(SpikeAim: SpikeAimOrder.Cross));
+        var tipShot = RallyBrain.ComputeSpike(hitter, contact, CourtSide.TeamA, court, new Random(1), orders: new TeamOrders(SpikeAim: SpikeAimOrder.Tip));
+        Assert.True(tipShot.ActualVelocity.Length() < crossShot.ActualVelocity.Length());
 
-        var floatVel = RallyBrain.ComputeServe(hitter, CourtSide.TeamA, court, new Random(2), orders: new TeamOrders(Serve: ServeOrder.Float));
-        var jumpVel = RallyBrain.ComputeServe(hitter, CourtSide.TeamA, court, new Random(2), orders: new TeamOrders(Serve: ServeOrder.Jump));
-        Assert.True(jumpVel.Length() > floatVel.Length());
+        var floatShot = RallyBrain.ComputeServe(hitter, CourtSide.TeamA, court, new Random(2), orders: new TeamOrders(Serve: ServeOrder.Float));
+        var jumpShot = RallyBrain.ComputeServe(hitter, CourtSide.TeamA, court, new Random(2), orders: new TeamOrders(Serve: ServeOrder.Jump));
+        Assert.True(jumpShot.ActualVelocity.Length() > floatShot.ActualVelocity.Length());
     }
 }
