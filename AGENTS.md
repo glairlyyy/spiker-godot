@@ -19,3 +19,7 @@
 6. **Emergent Techniques + Habit/Proficiency vs. Rare Element Skills:**
    - Normal volleyball techniques (Pipe, 1st-Tempo Quick, Tip, Tool, Jump Serve, Read/Commit) are **never** explicit RPG skill buttons. They emerge from real 3D physics, positioning, Body Stats, and trained **Habits/Proficiency**; the engine **recognizes** successful physical execution (`PIPE KILL!`, `STUFF BLOCK!`, `BLOCK OUT!`, `1ST TEMPO!`) to grant Morale and Element charge.
    - Explicit **"Skills"** are reserved strictly for rare, life-force-costing **Element** abilities that briefly bend a real physical constraint on court.
+7. **Subagent Context Isolation & Zero-Wait Parallelism:**
+   - Every delegated subtask must run in **strictly isolated context**: provide a self-contained, line-level spec and an explicit disjoint file list so the subagent reads/edits only its assigned files (no broad repo scanning, no nested subagents).
+   - **No waiting between agents:** subagents must never wait on other subagents, and the master agent must never wait for one subagent to finish just to send instructions to the next subagent. Split work into independent, file-disjoint tracks and dispatch them upfront without serial handoff delays.
+   - **Only allowed waits:** waiting at the end to aggregate/summarize final results, or waiting on the final verify/push step.
