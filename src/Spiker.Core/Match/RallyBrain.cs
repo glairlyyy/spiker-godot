@@ -31,9 +31,12 @@ public sealed record MatchTuning(
     float PipePickChance = 0.35f,
     float ShootMinSetterWit = 65f,
     float JumpServeMinStrength = 78f,
-    float JumpServeApexOverNet = 0.70f,
-    float FloatServeApexOverNet = 1.20f,
-    float ServeErrorConeMult = 0.75f,
+    float JumpServeNetClearanceMeters = 0.42f,
+    float FloatServeNetClearanceMeters = 0.85f,
+    float SpikeNetClearanceMeters = 0.28f,
+    float ServeErrorConeMult = 0.68f,
+    float LeaveOutMinMarginMeters = 0.30f,
+    float LeaveOutMaxMarginMeters = 0.95f,
     float PassApexHeight = 4.5f,
     float PassTargetHeight = 2.15f,
     float PassErrorConeMult = 0.95f,
@@ -230,6 +233,27 @@ public static class RallyBrain
         return idx;
     }
 
+    /// <summary>
+    /// Decides whether a receiver with <paramref name="receiverWit"/> recognizes an incoming opponent ball
+    /// as clearly OUT of bounds and leaves it untouched for a free point.
+    /// </summary>
+    public static bool ShouldLeaveOutBall(
+        Vec3 predictedFloorLanding,
+        CourtSpec court,
+        float receiverWit,
+        MatchTuning? tuning = null)
+    {
+        var cfg = tuning ?? MatchTuning.Default;
+        float outX = MathF.Max(0f, MathF.Abs(predictedFloorLanding.X) - (court.HalfWidth + court.BallRadius));
+        float outZ = MathF.Max(0f, MathF.Abs(predictedFloorLanding.Z) - (court.HalfLength + court.BallRadius));
+        float outMargin = MathF.Max(outX, outZ);
+        if (outMargin <= 0f) return false;
+
+        float witN = (PlayerStats.ClampStat(receiverWit) - PlayerStats.MinStat) / (PlayerStats.MaxStat - PlayerStats.MinStat);
+        float trustThreshold = cfg.LeaveOutMaxMarginMeters - witN * (cfg.LeaveOutMaxMarginMeters - cfg.LeaveOutMinMarginMeters);
+        return outMargin >= trustThreshold;
+    }
+
     public static ShotResult ComputeServe(
         PlayerDef server,
         CourtSide servingSide,
@@ -260,14 +284,11 @@ public static class RallyBrain
             _ => server.Stats.Strength >= cfg.JumpServeMinStrength
         };
 
-        float apex = court.NetHeight + (useJumpServe ? cfg.JumpServeApexOverNet : cfg.FloatServeApexOverNet);
-        var (idealVel, _) = BallTrajectory.SolveForApexHeight(from, aim, apex, court.Gravity);
+        // Analytically guarantee the intended serve passes cleanly over the net at Z = 0
+        float targetNetY = court.NetHeight + (useJumpServe ? cfg.JumpServeNetClearanceMeters : cfg.FloatServeNetClearanceMeters);
+        var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(from, aim, targetNetY, court.Gravity, prof.MaxServeSpeed);
 
-        float spd = idealVel.Length();
-        if (spd > prof.MaxServeSpeed)
-            idealVel = idealVel * (prof.MaxServeSpeed / spd);
-
-        float coneMult = useJumpServe ? cfg.ServeErrorConeMult * 1.25f : cfg.ServeErrorConeMult * 0.85f;
+        float coneMult = useJumpServe ? cfg.ServeErrorConeMult * 1.15f : cfg.ServeErrorConeMult * 0.80f;
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * coneMult, rng);
         return new ShotResult(idealVel, actualVel, aim);
     }
@@ -346,7 +367,7 @@ public static class RallyBrain
             float tipX = contactPos.X * 0.65f;
             float tipZ = oppSign * (court.AttackLineDistance * 0.85f);
             var tipAim = new Vec3(tipX, court.BallRadius, tipZ);
-            var (tipVel, _) = BallTrajectory.SolveForApexHeight(contactPos, tipAim, MathF.Max(contactPos.Y + 0.45f, court.NetHeight + 0.95f), court.Gravity);
+            var (tipVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, tipAim, court.NetHeight + cfg.FloatServeNetClearanceMeters, court.Gravity);
             var actualTip = BallTrajectory.ApplyErrorCone(tipVel, prof.ErrorConeDeg * 0.65f, rng);
             return new ShotResult(tipVel, actualTip, tipAim);
         }
@@ -363,12 +384,12 @@ public static class RallyBrain
         float aimZ = oppSign * (minZ + (float)rng.NextDouble() * MathF.Max(0.5f, maxZ - minZ));
         var aim = new Vec3(aimX, court.BallRadius, aimZ);
 
-        float minNetClearY = court.NetHeight + court.BallRadius * 2.2f;
+        float minNetClearY = court.NetHeight + cfg.SpikeNetClearanceMeters;
 
         Vec3 idealVel;
         if (contactPos.Y < court.NetHeight + court.BallRadius)
         {
-            (idealVel, _) = BallTrajectory.SolveForApexHeight(contactPos, aim, court.NetHeight + cfg.FloatServeApexOverNet, court.Gravity);
+            (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, court.NetHeight + cfg.FloatServeNetClearanceMeters, court.Gravity, prof.MaxSpikeSpeed);
         }
         else
         {
@@ -377,7 +398,7 @@ public static class RallyBrain
             float flightTime = System.Math.Clamp(dist / desiredSpeed, cfg.SpikeMinFlightSec, cfg.SpikeMaxFlightSec);
             idealVel = BallTrajectory.SolveForFlightTime(contactPos, aim, flightTime, court.Gravity);
 
-            // Guarantee the intended trajectory physically clears the net plane (Z = 0)
+            // Analytically guarantee the intended spike/Pipe clears the net plane (Z = 0)
             if (MathF.Abs(idealVel.Z) > 1e-4f)
             {
                 float tNet = -contactPos.Z / idealVel.Z;
@@ -385,11 +406,7 @@ public static class RallyBrain
                 {
                     float yAtNet = contactPos.Y + idealVel.Y * tNet - 0.5f * court.Gravity * tNet * tNet;
                     if (yAtNet < minNetClearY)
-                    {
-                        // Raise arc so it cleanly clears the top tape at Z = 0 and drops into deep court
-                        float safeApex = MathF.Max(contactPos.Y + 0.18f, minNetClearY + 0.35f);
-                        (idealVel, _) = BallTrajectory.SolveForApexHeight(contactPos, aim, safeApex, court.Gravity);
-                    }
+                        (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, minNetClearY, court.Gravity, prof.MaxSpikeSpeed);
                 }
             }
         }

@@ -51,6 +51,7 @@ public partial class MatchPocController : Node3D
     private MatchupPreset _preset = MatchupPreset.MedVsHigh;
     private TeamComp _teamAComp = TeamComp.Balanced;
     private CourtSide _activeSide = CourtSide.TeamB;
+    private CourtSide _lastTouchSide = CourtSide.TeamA;
     private RallyPhase _phase = RallyPhase.Ready;
 
     private int _activePlayerIdx = -1;
@@ -238,6 +239,7 @@ public partial class MatchPocController : Node3D
         // Server immediately sprints onto the court into their defensive Base slot after serving!
         TransitionSideToBase(servingSide);
 
+        _lastTouchSide = servingSide;
         _activeSide = Opposite(servingSide);
         _phase = RallyPhase.IncomingBall;
         float aimErr = DrawShotComparison(from, shot, targetY: _spec.BallRadius);
@@ -287,8 +289,21 @@ public partial class MatchPocController : Node3D
         var (team, agents) = GetSide(_activeSide);
         var positions = agents.Select(a => a.GlobalPosition.ToCore()).ToList();
         var recoveries = agents.Select(a => a.RecoveryRemainingSec).ToList();
-        _activePlayerIdx = RallyBrain.PickReceiver(team, positions, landPos, recoveryRemainingSec: recoveries);
+        int candidateIdx = RallyBrain.PickReceiver(team, positions, landPos, recoveryRemainingSec: recoveries);
 
+        // If the ball came from the opponent and is clearly predicted OUT, let it drop (Wit-based judgment!)
+        if (_lastTouchSide != _activeSide)
+        {
+            var floorPred = BallTrajectory.PredictLanding(startPos, startVel, targetY: _spec.BallRadius, gravity: _spec.Gravity);
+            if (floorPred.HasValue && RallyBrain.ShouldLeaveOutBall(floorPred.Value.Position, _spec, team.Roster[candidateIdx].Stats.Wit))
+            {
+                _activePlayerIdx = -1;
+                _detailLine = $"{team.Name}: {team.Roster[candidateIdx].Name} calls OUT — leaving the ball!";
+                return;
+            }
+        }
+
+        _activePlayerIdx = candidateIdx;
         agents[_activePlayerIdx].SetMoveTarget(landPos.ToGodot(), applyReactionDelay: true);
         _detailLine = $"{team.Name}: {team.Roster[_activePlayerIdx].Name} chasing receive (ETA {pred.Value.Time:F2}s)";
     }
@@ -305,11 +320,11 @@ public partial class MatchPocController : Node3D
         if (horizDist > receiver.Profile.DiveReach * 0.72f)
             return;
 
-        // If the receiver had to stretch/dive far, trigger physical Dive/Roll Recovery!
         if (horizDist > 0.75f)
             receiver.TriggerDiveRecovery();
 
         receiver.OnHitBall();
+        _lastTouchSide = _activeSide;
         _passerIdx = _activePlayerIdx;
         var livePasser = receiver.Def with { Stats = receiver.LiveState!.LiveStats };
         var shot = RallyBrain.ComputePass(livePasser, ballPos.ToCore(), _activeSide, _spec, _rng);
@@ -351,6 +366,7 @@ public partial class MatchPocController : Node3D
             return;
 
         setter.OnHitBall();
+        _lastTouchSide = _activeSide;
         var attacker = agents[_attackerIdx];
         var liveSetter = setter.Def with { Stats = setter.LiveState!.LiveStats };
         var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
@@ -424,6 +440,7 @@ public partial class MatchPocController : Node3D
         if (horizDist <= 1.15f && ballPos.Y <= attacker.CurrentReachHeight + 0.18f && ballPos.Y >= 1.4f && ballVel.Y <= 1.2f)
         {
             attacker.OnHitBall();
+            _lastTouchSide = _activeSide;
             var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
             var orders = OrdersOf(_activeSide);
             var shot = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders);
@@ -467,6 +484,7 @@ public partial class MatchPocController : Node3D
         int wsIdx = _teamA.Roster.ToList().FindIndex(p => p.Role == Role.WingSpiker);
         if (wsIdx < 0) wsIdx = 0;
 
+        _lastTouchSide = CourtSide.TeamA;
         _activeSide = CourtSide.TeamA;
         _attackerIdx = wsIdx;
         _plannedTempo = AttackTempo.ThirdHigh;
@@ -504,6 +522,9 @@ public partial class MatchPocController : Node3D
     private void OnBlockHit(Vector3 worldPos, PlayerAgent blocker)
     {
         if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
+
+        // Blocker is now the last touch (crucial for FIVB Block-Out / Tool scoring!)
+        _lastTouchSide = blocker.Side;
 
         Vector3 localHit = blocker.BlockHandsBody.ToLocal(worldPos);
         var kind = BlockBrain.ClassifyBlockContact(localHit.ToCore(), _blockTuning);
@@ -545,7 +566,6 @@ public partial class MatchPocController : Node3D
         var fxRoot = new Node3D { GlobalPosition = worldPos };
         AddChild(fxRoot);
 
-        // Bright expanding impact ring
         var ring = new MeshInstance3D
         {
             Mesh = new TorusMesh { InnerRadius = 0.22f, OuterRadius = 0.30f },
@@ -559,7 +579,6 @@ public partial class MatchPocController : Node3D
         };
         fxRoot.AddChild(ring);
 
-        // Floating 3D text callout
         var lbl = new Label3D
         {
             Text = text,
@@ -582,7 +601,7 @@ public partial class MatchPocController : Node3D
     {
         if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
 
-        CourtSide pointWinner = isIn ? Opposite(landedSide) : _activeSide;
+        CourtSide pointWinner = MatchState.DeterminePointWinner(isIn, landedSide, _lastTouchSide);
         _match.RecordPoint(pointWinner);
 
         foreach (var a in _agentsA.Concat(_agentsB))
@@ -601,7 +620,7 @@ public partial class MatchPocController : Node3D
         _phase = RallyPhase.PointOver;
         _autoNextTimer = 1.8f;
 
-        string verdict = isIn ? $"IN on {landedSide}" : "OUT";
+        string verdict = isIn ? $"IN on {landedSide}" : $"OUT (last touch: {_lastTouchSide})";
         _statusLine = $"POINT {pointWinner}! ({verdict})";
         _detailLine = "Next serve in 1.8s... (or press [Space])";
         UpdateHud();
@@ -613,6 +632,25 @@ public partial class MatchPocController : Node3D
         _courtBuilder.TriggerNetShake(0.16f);
         SpawnImpactEffect(pos, "NET!", Colors.White);
         _detailLine = $"Ball clipped the NET at y={pos.Y:F2}m!";
+        // Defer 1 tick so Jolt finishes applying the rebound velocity before we re-assign the nearest defender
+        CallDeferred(nameof(ReassignAfterNetClip));
+        UpdateHud();
+    }
+
+    private void ReassignAfterNetClip()
+    {
+        if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
+        var pos = _ball.GlobalPosition;
+        var vel = _ball.LinearVelocity;
+
+        // Re-target whichever side the deflected ball is actually falling onto
+        CourtSide targetSide = MathF.Abs(vel.Z) > 0.25f
+            ? (vel.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB)
+            : _spec.SideOf(pos.ToCore());
+
+        _activeSide = targetSide;
+        _phase = RallyPhase.IncomingBall;
+        AssignReceiver(pos.ToCore(), vel.ToCore(), drawSimpleArc: true);
         UpdateHud();
     }
 

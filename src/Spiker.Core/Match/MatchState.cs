@@ -168,6 +168,20 @@ public sealed class MatchState
         CheckWinner();
     }
 
+    /// <summary>
+    /// FIVB scoring rule:
+    /// - If the ball lands IN on <paramref name="landedSide"/>, the opposite side wins.
+    /// - If the ball lands OUT, the side that did NOT touch it last (<paramref name="lastTouchSide"/>) wins.
+    /// Correctly handles shanked passes, out serves, and Block-Out (Tool) deflections.
+    /// </summary>
+    public static CourtSide DeterminePointWinner(bool isInBounds, CourtSide landedSide, CourtSide lastTouchSide)
+    {
+        if (isInBounds)
+            return landedSide == CourtSide.TeamA ? CourtSide.TeamB : CourtSide.TeamA;
+
+        return lastTouchSide == CourtSide.TeamA ? CourtSide.TeamB : CourtSide.TeamA;
+    }
+
     public void RecordBlockMorale(CourtSide blockerSide, int playerIndex)
     {
         var list = PlayersOf(blockerSide);

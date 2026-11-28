@@ -51,6 +51,45 @@ public static class BallTrajectory
     }
 
     /// <summary>
+    /// Analytically solves the exact ballistic velocity from <paramref name="from"/> to <paramref name="to"/>
+    /// (on opposite sides of Z = 0) that is mathematically guaranteed to pass through <paramref name="targetNetY"/>
+    /// at the net plane (Z = 0). If <paramref name="maxSpeed"/> is specified, lengthens flight time (raising arc)
+    /// toward the minimum-energy parabola rather than scaling velocity down into the net.
+    /// </summary>
+    public static (Vec3 Velocity, float FlightTime) SolvePassingThroughNet(
+        Vec3 from,
+        Vec3 to,
+        float targetNetY,
+        float gravity = 9.81f,
+        float maxSpeed = float.MaxValue)
+    {
+        float dz = to.Z - from.Z;
+        if (MathF.Abs(dz) < 1e-4f || MathF.Sign(from.Z) == MathF.Sign(to.Z))
+            return SolveForApexHeight(from, to, MathF.Max(targetNetY, MathF.Max(from.Y, to.Y) + 0.3f), gravity);
+
+        float u = -from.Z / dz; // fraction of flight time at Z = 0, strictly in (0, 1)
+        float yLinearAtNet = from.Y + u * (to.Y - from.Y);
+        float deltaY = MathF.Max(0.08f, targetNetY - yLinearAtNet);
+
+        float t = MathF.Sqrt((2f * deltaY) / (gravity * u * (1f - u)));
+        Vec3 vel = SolveForFlightTime(from, to, t, gravity);
+
+        // If faster than physical cap, slightly increase flight time (which raises net clearance, never lowers it)
+        if (vel.Length() > maxSpeed)
+        {
+            float dist = Vec3.Distance(from, to);
+            float tMinEnergy = MathF.Sqrt(2f * dist / gravity);
+            if (t < tMinEnergy)
+            {
+                t = tMinEnergy;
+                vel = SolveForFlightTime(from, to, t, gravity);
+            }
+        }
+
+        return (vel, t);
+    }
+
+    /// <summary>
     /// Computes the ball position at time <paramref name="t"/> under pure gravity.
     /// </summary>
     public static Vec3 PredictPosition(Vec3 startPos, Vec3 startVel, float t, float gravity = 9.81f)
