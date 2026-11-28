@@ -6,10 +6,10 @@ namespace Spiker.Core.Tests;
 public class PlayerStatsTests
 {
     [Fact]
-    public void HigherStats_ProduceBetterPhysicalProfile()
+    public void HigherBodyStats_ProduceBetterPhysicalProfile()
     {
-        var rookie = new PlayerStats(Power: 35, Def: 35, Speed: 35, Jump: 35, Wit: 35).ToPhysicalProfile();
-        var elite = new PlayerStats(Power: 95, Def: 95, Speed: 95, Jump: 95, Wit: 95).ToPhysicalProfile();
+        var rookie = new PlayerStats(Strength: 35, Agility: 35, Endurance: 35, Flexibility: 35, Wit: 35).ToPhysicalProfile();
+        var elite = new PlayerStats(Strength: 95, Agility: 95, Endurance: 95, Flexibility: 95, Wit: 95).ToPhysicalProfile();
 
         Assert.True(elite.MaxRunSpeed > rookie.MaxRunSpeed);
         Assert.True(elite.JumpHeight > rookie.JumpHeight);
@@ -17,13 +17,26 @@ public class PlayerStatsTests
         Assert.True(elite.ErrorConeDeg < rookie.ErrorConeDeg);
         Assert.True(elite.ReactionDelaySec < rookie.ReactionDelaySec);
         Assert.True(elite.DiveReach > rookie.DiveReach);
+        Assert.True(elite.MaxStamina > rookie.MaxStamina);
+    }
+
+    [Fact]
+    public void LowFlexibility_CapsHighStrengthSwingAndJump()
+    {
+        var stiff = new PlayerStats(Strength: 95, Agility: 70, Endurance: 70, Flexibility: 35, Wit: 70).ToPhysicalProfile();
+        var supple = new PlayerStats(Strength: 95, Agility: 70, Endurance: 70, Flexibility: 85, Wit: 70).ToPhysicalProfile();
+
+        Assert.True(stiff.SwingFactor < supple.SwingFactor);
+        Assert.True(stiff.LoadDepthFactor < supple.LoadDepthFactor);
+        Assert.True(stiff.MaxSpikeSpeed < supple.MaxSpikeSpeed);
+        Assert.True(stiff.JumpHeight < supple.JumpHeight);
     }
 
     [Fact]
     public void LowStamina_DegradesSpeedJumpAndWidensErrorCone()
     {
-        var fresh = new PlayerStats(80, 80, 80, 80, 80, Stamina: 100f).ToPhysicalProfile();
-        var tired = new PlayerStats(80, 80, 80, 80, 80, Stamina: 5f).ToPhysicalProfile();
+        var fresh = new PlayerStats(80, 80, 80, 80, 80, StaminaRatio: 1.0f).ToPhysicalProfile();
+        var tired = new PlayerStats(80, 80, 80, 80, 80, StaminaRatio: 0.05f).ToPhysicalProfile();
 
         Assert.True(tired.MaxRunSpeed < fresh.MaxRunSpeed);
         Assert.True(tired.JumpHeight < fresh.JumpHeight);

@@ -13,16 +13,19 @@
 - **Advanced tactics are physically hard to earn:** Running a 1st-Tempo Quick, Pipe, Jump Topspin Serve, or tight Read Block is not a free button — it requires an In-system pass, low Error Cone (`def`), fast arrival (`speed`), and tight timing (`wit`). Early/street matches naturally look raw (high 3rd-tempo balls, late blocks); elite squads earn advanced tactics through real stats & team chemistry.
 - **Element skills stay rare & high-impact:** Because 95% of the match is grounded, demanding real volleyball physics, Element skills do not need extra gimmick systems — when triggered, they briefly bend a real physical constraint (extreme Magnus spin/drop, block-breaking impulse, zero-delay read/dash) and immediately feel mythic on court.
 
-## Stat → Physics Mapping
+## Stat → Physics Mapping (Single Layer: 5 Body Stats + 2 Match Bars)
 
-| Stat (25–99) | Physical Property |
+| Body Stat (25–99) | Physical Property |
 | --- | --- |
-| `power` | Serve/Spike launch speed (m/s) + block breakthrough impulse |
-| `def` | Error Cone tightness (degrees) for pass/dig/set + dive reach + block stiffness |
-| `speed` | Max run speed (m/s) + acceleration (m/s²) |
-| `jump` | Vertical jump apex height (m) / reach height |
-| `wit` | Reaction delay (ms) to read set/trajectory + smart aim gap selection |
-| `stamina` | Drains per sprint/jump/hit; scales down speed, jump, and widens Error Cone when low |
+| `Strength` | Spike/Serve launch speed (m/s), jump power, block stiffness (gated by `Flexibility` for full swing & jump load depth) |
+| `Agility` | Max run speed (m/s), acceleration (m/s²), dive speed & touch control |
+| `Endurance` | Max Stamina pool, sustained pace, block hold |
+| `Flexibility` | Unlocks full `Strength` swing/jump depth + narrows **Error Cone** (degrees) + extends Dive Reach |
+| `Wit` | Reaction delay (ms) to read setter/ball trajectory + smart aim gap selection |
+
+**Match Bars (2 per player, no separate HP bar):**
+- **`Stamina`** (0–100%): drains per sprint/jump/hit; below 40% reduces speed/jump and widens Error Cone.
+- **`Morale`** (0–100%): subtle focus/explosiveness swing and drives Zone / rare Element triggers.
 
 ## Milestones
 

@@ -25,7 +25,7 @@ public partial class MatchPocController : Node3D
     private string _lastOutcome = "READY";
 
     private readonly PhysicalProfile _samplePlayer =
-        new PlayerStats(Power: 82, Def: 74, Speed: 78, Jump: 84, Wit: 75).ToPhysicalProfile();
+        new PlayerStats(Strength: 82, Agility: 78, Endurance: 76, Flexibility: 74, Wit: 75).ToPhysicalProfile();
 
     public override void _Ready()
     {
