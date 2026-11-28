@@ -1,6 +1,7 @@
 using Godot;
 using Spiker.Core.Court;
 using Spiker.Core.Match;
+using Spiker.Core.Math;
 using Spiker.Core.Players;
 
 namespace Spiker.Godot;
@@ -31,6 +32,7 @@ public partial class PlayerAgent : Node3D
     private Label3D _overheadLabel = null!;
     private IReadOnlyList<PlayerAgent>? _teammates;
     private Vector3 _moveTarget;
+    private readonly Queue<Vector3> _moveWaypoints = new();
     private float _reactionTimer;
     private float _recoveryTimer;
     private float _gravity = 9.81f;
@@ -41,6 +43,7 @@ public partial class PlayerAgent : Node3D
     private BlockTuning _blockTuning = BlockTuning.Default;
     private StaminaTuning _staminaTuning = StaminaTuning.Default;
     private const float MinTeammateSpacingMeters = 1.15f;
+    private const float WaypointAdvanceDistMeters = 0.48f;
 
     public void SetTeammates(IReadOnlyList<PlayerAgent> teammates) => _teammates = teammates;
 
@@ -252,6 +255,7 @@ public partial class PlayerAgent : Node3D
 
     public void SetMoveTarget(Vector3 target, bool applyReactionDelay, float extraReactionDelaySec = 0f)
     {
+        _moveWaypoints.Clear();
         var flatTarget = new Vector3(target.X, 0f, target.Z);
         if (applyReactionDelay && flatTarget.DistanceTo(_moveTarget) > 0.65f)
             _reactionTimer = MathF.Max(_reactionTimer, Profile.ReactionDelaySec + extraReactionDelaySec);
@@ -259,6 +263,21 @@ public partial class PlayerAgent : Node3D
             _reactionTimer = MathF.Max(_reactionTimer, extraReactionDelaySec);
 
         _moveTarget = flatTarget;
+    }
+
+    public void SetMoveWaypoints(IReadOnlyList<Vec3> waypoints, bool applyReactionDelay = false)
+    {
+        _moveWaypoints.Clear();
+        if (waypoints == null || waypoints.Count == 0)
+            return;
+
+        for (int i = 0; i < waypoints.Count; i++)
+            _moveWaypoints.Enqueue(new Vector3(waypoints[i].X, 0f, waypoints[i].Z));
+
+        var first = _moveWaypoints.Dequeue();
+        if (applyReactionDelay && first.DistanceTo(_moveTarget) > 0.65f)
+            _reactionTimer = MathF.Max(_reactionTimer, Profile.ReactionDelaySec);
+        _moveTarget = first;
     }
 
     public void TriggerJump(bool asBlock = false, float forwardImpulse = 0f)
@@ -275,6 +294,7 @@ public partial class PlayerAgent : Node3D
     {
         GlobalPosition = new Vector3(pos.X, 0f, pos.Z);
         _moveTarget = GlobalPosition;
+        _moveWaypoints.Clear();
         Velocity = Vector3.Zero;
         _reactionTimer = 0f;
         _recoveryTimer = 0f;
@@ -332,12 +352,21 @@ public partial class PlayerAgent : Node3D
         {
             Vector3 toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
             float dist = toTarget.Length();
+
+            while (_moveWaypoints.Count > 0 && dist <= WaypointAdvanceDistMeters)
+            {
+                _moveTarget = _moveWaypoints.Dequeue();
+                toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
+                dist = toTarget.Length();
+            }
+
             Vector3 desiredVel = Vector3.Zero;
 
             if (dist > 0.06f)
             {
-                float brakeSpeed = MathF.Sqrt(2f * Profile.Acceleration * dist);
-                float targetSpeed = MathF.Min(Profile.MaxRunSpeed, brakeSpeed);
+                float targetSpeed = _moveWaypoints.Count > 0
+                    ? Profile.MaxRunSpeed
+                    : MathF.Min(Profile.MaxRunSpeed, MathF.Sqrt(2f * Profile.Acceleration * dist));
                 desiredVel = (toTarget / dist) * targetSpeed;
             }
 

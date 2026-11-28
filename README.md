@@ -30,7 +30,7 @@ Evolved from the JS/Three.js prototype (`glairlyyy/spiker`).
 - **`H`** — Toggle 3D Block Hand Debug Hitboxes
 - **`S`** — Cycle Speed (`1.0x` / `0.5x` / `0.25x`)
 - **`T`** — Toggle Intended (cyan) vs Actual (red) Aim Arcs + Error Delta line
-- **`G`** — Toggle **AI Sight** (live neon-green Perceived Landing Ring + `MINE!` / `SEAM?` / `DECOY!` / `FAKED!` overhead labels)
+- **`G`** — Toggle **AI Sight** (live Perceived Landing Ring, floor **Block Funnel** closed-cone/open-lane lines, and overhead tags: `MINE!`, `SEAM?`, `DECOY!`, `FAKED!`, `MINUS!`, `WHIFF!`, `SLIDE!`, `SYNC!`, `DUMP!`, `TOOL!`, `FUNNEL X/L`, `SEAM!/WEAK!/SHORT!`)
 
 ## CLI Commands (Build & Test)
 

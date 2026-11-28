@@ -26,6 +26,10 @@ public partial class MatchDebugVisuals : Node3D
     private bool _hasActiveArc;
     private bool _hasPerceivedPrimary;
     private bool _hasPerceivedSecondary;
+    private MeshInstance3D _funnelBlockedLines = null!;
+    private MeshInstance3D _funnelOpenLine = null!;
+    private MeshInstance3D _funnelDiggerMarker = null!;
+    private bool _hasFunnelOverlay;
 
     public void Initialize(CourtSpec spec)
     {
@@ -130,6 +134,48 @@ public partial class MatchDebugVisuals : Node3D
             Visible = false
         };
         AddChild(_perceivedSecondaryMarker);
+
+        _funnelBlockedLines = new MeshInstance3D
+        {
+            Name = "FunnelBlockedLines",
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(1.0f, 0.28f, 0.24f, 0.85f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        AddChild(_funnelBlockedLines);
+
+        _funnelOpenLine = new MeshInstance3D
+        {
+            Name = "FunnelOpenLine",
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.22f, 0.82f, 1.0f, 0.90f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        AddChild(_funnelOpenLine);
+
+        _funnelDiggerMarker = new MeshInstance3D
+        {
+            Name = "FunnelDiggerMarker",
+            Mesh = new TorusMesh { InnerRadius = 0.22f, OuterRadius = 0.34f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.22f, 0.82f, 1.0f, 0.90f),
+                EmissionEnabled = true,
+                Emission = new Color(0.22f, 0.82f, 1.0f, 0.90f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        AddChild(_funnelDiggerMarker);
     }
 
     public bool ToggleArcs()
@@ -167,6 +213,49 @@ public partial class MatchDebugVisuals : Node3D
         _perceivedSecondaryMarker.Visible = false;
     }
 
+    public void UpdateFunnelOverlay(FunnelOverlayGeometry? geometry)
+    {
+        if (!geometry.HasValue || geometry.Value.Mode == FunnelMode.Neutral)
+        {
+            ClearFunnelOverlay();
+            return;
+        }
+
+        var g = geometry.Value;
+
+        var blockedMesh = new ImmediateMesh();
+        blockedMesh.SurfaceBegin(Mesh.PrimitiveType.Lines);
+        blockedMesh.SurfaceAddVertex(g.BlockedLaneStart.ToGodot());
+        blockedMesh.SurfaceAddVertex(g.BlockedLaneEnd.ToGodot());
+        blockedMesh.SurfaceAddVertex(g.BlockedLaneStart.ToGodot());
+        blockedMesh.SurfaceAddVertex(g.BlockedSecondaryEnd.ToGodot());
+        blockedMesh.SurfaceAddVertex(g.BlockedLaneEnd.ToGodot());
+        blockedMesh.SurfaceAddVertex(g.BlockedSecondaryEnd.ToGodot());
+        blockedMesh.SurfaceEnd();
+        _funnelBlockedLines.Mesh = blockedMesh;
+
+        var openMesh = new ImmediateMesh();
+        openMesh.SurfaceBegin(Mesh.PrimitiveType.Lines);
+        openMesh.SurfaceAddVertex(g.OpenLaneStart.ToGodot());
+        openMesh.SurfaceAddVertex(g.OpenLaneEnd.ToGodot());
+        openMesh.SurfaceEnd();
+        _funnelOpenLine.Mesh = openMesh;
+
+        _funnelDiggerMarker.GlobalPosition = g.DiggerSpot.ToGodot();
+        _hasFunnelOverlay = true;
+        SyncVisibility();
+    }
+
+    public void ClearFunnelOverlay()
+    {
+        _hasFunnelOverlay = false;
+        _funnelBlockedLines.Mesh = null;
+        _funnelOpenLine.Mesh = null;
+        _funnelBlockedLines.Visible = false;
+        _funnelOpenLine.Visible = false;
+        _funnelDiggerMarker.Visible = false;
+    }
+
     public void Clear()
     {
         _hasActiveArc = false;
@@ -176,6 +265,7 @@ public partial class MatchDebugVisuals : Node3D
         _actualMarker.Visible = false;
         _intendedMarker.Visible = false;
         ClearPerceivedSpots();
+        ClearFunnelOverlay();
     }
 
     public float DrawShotComparison(Vec3 from, ShotResult shot, float targetY, float effectiveGravity = -1f)
@@ -270,6 +360,10 @@ public partial class MatchDebugVisuals : Node3D
         _intendedMarker.Visible = show && _intendedLine.Mesh != null;
         _perceivedPrimaryMarker.Visible = AiSightVisible && _hasPerceivedPrimary;
         _perceivedSecondaryMarker.Visible = AiSightVisible && _hasPerceivedSecondary;
+        bool showFunnel = AiSightVisible && _hasFunnelOverlay;
+        _funnelBlockedLines.Visible = showFunnel;
+        _funnelOpenLine.Visible = showFunnel;
+        _funnelDiggerMarker.Visible = showFunnel;
     }
 
     private static ImmediateMesh BuildArcMesh(Vec3 from, Vec3 vel, float gravity)

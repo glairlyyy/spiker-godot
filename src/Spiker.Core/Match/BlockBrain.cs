@@ -282,4 +282,221 @@ public static class BlockBrain
         );
         return new BlockDeflectionResult(BlockContactKind.Stuff, stuffVel);
     }
+
+    /// <summary>
+    /// Selects the blocking funnel mode (TakeCross, TakeLine, or Neutral) for the current attack location
+    /// based on front-row blocker Wit, wing-attack threshold, and tactical funnel order.
+    /// </summary>
+    public static FunnelDecision ChooseFunnelMode(
+        TeamDef defendingTeam,
+        Vec3 attackSpot,
+        CourtSpec court,
+        BlockFunnelOrder order = BlockFunnelOrder.Auto,
+        Random? rng = null,
+        FunnelTuning? funnelTuning = null,
+        Func<int, bool>? isFrontRow = null)
+    {
+        var fcfg = funnelTuning ?? FunnelTuning.Default;
+        bool isWing = MathF.Abs(attackSpot.X) >= court.HalfWidth * fcfg.FunnelWingThresholdRatio;
+
+        float maxFrontWit = 0f;
+        for (int i = 0; i < defendingTeam.Roster.Count; i++)
+        {
+            if (isFrontRow == null || isFrontRow(i))
+                maxFrontWit = System.Math.Max(maxFrontWit, defendingTeam.Roster[i].Stats.Wit);
+        }
+
+        FunnelMode mode;
+        if (order == BlockFunnelOrder.Neutral)
+        {
+            mode = FunnelMode.Neutral;
+        }
+        else if (order == BlockFunnelOrder.TakeCross)
+        {
+            mode = FunnelMode.TakeCross;
+        }
+        else if (order == BlockFunnelOrder.TakeLine)
+        {
+            mode = FunnelMode.TakeLine;
+        }
+        else
+        {
+            if (!isWing || maxFrontWit < fcfg.FunnelMinBlockerWit)
+                mode = FunnelMode.Neutral;
+            else if (rng != null)
+                mode = rng.NextDouble() < 0.65 ? FunnelMode.TakeCross : FunnelMode.TakeLine;
+            else
+                mode = FunnelMode.TakeCross;
+        }
+
+        float shiftMag = court.HalfWidth * fcfg.FunnelBlockShiftRatio;
+        float wingSign = attackSpot.X >= 0f ? 1f : -1f;
+        float blockShiftMeters = mode switch
+        {
+            FunnelMode.TakeCross => -wingSign * shiftMag,
+            FunnelMode.TakeLine => wingSign * shiftMag,
+            _ => 0f
+        };
+
+        string tag = mode switch
+        {
+            FunnelMode.TakeCross => "FUNNEL X",
+            FunnelMode.TakeLine => "FUNNEL L",
+            _ => ""
+        };
+
+        return new FunnelDecision(mode, blockShiftMeters, isWing, tag);
+    }
+
+    /// <summary>
+    /// Builds a coordinated block-plus-backcourt funnel defense plan: shifts blockers to close
+    /// the designated lane and positions backcourt diggers in the open channel and tip-cover zone.
+    /// </summary>
+    public static FunnelDefensePlan PlanFunnelDefense(
+        TeamDef defendingTeam,
+        IReadOnlyList<Vec3> positions,
+        Vec3 attackSpot,
+        CourtSpec court,
+        BlockOrder mbOrder,
+        BlockFunnelOrder funnelOrder = BlockFunnelOrder.Auto,
+        Random? rng = null,
+        BlockTuning? blockTuning = null,
+        FunnelTuning? funnelTuning = null,
+        Func<int, bool>? isFrontRow = null)
+    {
+        var fcfg = funnelTuning ?? FunnelTuning.Default;
+        var decision = ChooseFunnelMode(defendingTeam, attackSpot, court, funnelOrder, rng, fcfg, isFrontRow);
+        var baseBlocks = PlanBlocks(defendingTeam, positions, attackSpot, court, mbOrder, isCommitPhase: false, blockTuning, isFrontRow);
+
+        float maxBlockX = court.HalfWidth * 0.90f;
+        var shiftedBlocks = new List<BlockAssignment>(baseBlocks.Count);
+        var blockerIndices = new HashSet<int>();
+        for (int i = 0; i < baseBlocks.Count; i++)
+        {
+            var assignment = baseBlocks[i];
+            blockerIndices.Add(assignment.PlayerIndex);
+            float effectiveShift = assignment.ExtraReactionDelaySec > 0f
+                ? decision.BlockShiftMeters * fcfg.FunnelCommitFakeShiftScale
+                : decision.BlockShiftMeters;
+            float shiftedX = System.Math.Clamp(assignment.TargetSpot.X + effectiveShift, -maxBlockX, maxBlockX);
+            shiftedBlocks.Add(assignment with
+            {
+                TargetSpot = new Vec3(shiftedX, assignment.TargetSpot.Y, assignment.TargetSpot.Z)
+            });
+        }
+
+        var nonBlockers = new List<int>();
+        for (int i = 0; i < defendingTeam.Roster.Count; i++)
+        {
+            if (!blockerIndices.Contains(i))
+                nonBlockers.Add(i);
+        }
+
+        float s = (int)defendingTeam.Side;
+        float wingSign = attackSpot.X >= 0f ? 1f : -1f;
+        float maxCourtX = court.HalfWidth * 0.95f;
+        float minSideZ = s < 0 ? -court.HalfLength * 0.95f : court.HalfLength * 0.05f;
+        float maxSideZ = s < 0 ? -court.HalfLength * 0.05f : court.HalfLength * 0.95f;
+
+        float openX = decision.Mode switch
+        {
+            FunnelMode.TakeCross => wingSign * court.HalfWidth * fcfg.DiggerOpenLaneLateralRatio,
+            FunnelMode.TakeLine => -wingSign * court.HalfWidth * fcfg.DiggerOpenLaneLateralRatio,
+            _ => -wingSign * court.HalfWidth * (fcfg.DiggerOpenLaneLateralRatio * 0.5f)
+        };
+        float openZ = decision.Mode == FunnelMode.Neutral
+            ? s * court.HalfLength * fcfg.DiggerNeutralDepthRatio
+            : s * court.HalfLength * fcfg.DiggerOpenLaneDepthRatio;
+        var openSpot = new Vec3(
+            System.Math.Clamp(openX, -maxCourtX, maxCourtX),
+            0f,
+            System.Math.Clamp(openZ, minSideZ, maxSideZ));
+
+        float tipX = decision.Mode == FunnelMode.TakeCross
+            ? wingSign * court.HalfWidth * fcfg.DiggerTipCoverLateralRatio * 0.45f
+            : wingSign * court.HalfWidth * fcfg.DiggerTipCoverLateralRatio;
+        float tipZ = s * court.HalfLength * fcfg.DiggerTipCoverDepthRatio;
+        var tipSpot = new Vec3(
+            System.Math.Clamp(tipX, -maxCourtX, maxCourtX),
+            0f,
+            System.Math.Clamp(tipZ, minSideZ, maxSideZ));
+
+        var diggers = new List<DiggerAssignment>(nonBlockers.Count);
+        if (nonBlockers.Count > 0)
+        {
+            int primaryIdx = nonBlockers[0];
+            float bestDistSq = float.MaxValue;
+            for (int i = 0; i < nonBlockers.Count; i++)
+            {
+                int idx = nonBlockers[i];
+                if (idx >= positions.Count) continue;
+                float dx = positions[idx].X - openSpot.X;
+                float dz = positions[idx].Z - openSpot.Z;
+                float distSq = dx * dx + dz * dz;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    primaryIdx = idx;
+                }
+            }
+
+            string primaryRole = decision.Mode switch
+            {
+                FunnelMode.TakeCross => "LINE DIG",
+                FunnelMode.TakeLine => "CROSS DIG",
+                _ => "DEEP DIG"
+            };
+            diggers.Add(new DiggerAssignment(primaryIdx, openSpot, primaryRole, ApplyReactionDelay: true));
+
+            int secondaryCount = 0;
+            for (int i = 0; i < nonBlockers.Count; i++)
+            {
+                int idx = nonBlockers[i];
+                if (idx == primaryIdx) continue;
+                if (secondaryCount == 0)
+                {
+                    diggers.Add(new DiggerAssignment(idx, tipSpot, "TIP COVER"));
+                }
+                else
+                {
+                    var backupSpot = new Vec3(
+                        System.Math.Clamp(-openSpot.X * 0.75f, -maxCourtX, maxCourtX),
+                        0f,
+                        System.Math.Clamp(s * court.HalfLength * fcfg.DiggerNeutralDepthRatio, minSideZ, maxSideZ));
+                    diggers.Add(new DiggerAssignment(idx, backupSpot, "DEEP BACKUP"));
+                }
+                secondaryCount++;
+            }
+        }
+
+        float y = fcfg.FunnelOverlayYOffsetMeters;
+        var attackOrigin = new Vec3(attackSpot.X, y, attackSpot.Z);
+        float laneEndZ = System.Math.Clamp(s * court.HalfLength * fcfg.FunnelLineLengthRatio, minSideZ, maxSideZ);
+        float coneSpread = court.HalfWidth * fcfg.FunnelClosedConeSpreadRatio;
+        float closedCenterX = decision.Mode switch
+        {
+            FunnelMode.TakeCross => -wingSign * court.HalfWidth * fcfg.DiggerOpenLaneLateralRatio,
+            FunnelMode.TakeLine => wingSign * court.HalfWidth * fcfg.DiggerOpenLaneLateralRatio,
+            _ => 0f
+        };
+
+        var blockedStart = attackOrigin;
+        var blockedEnd = new Vec3(System.Math.Clamp(closedCenterX - coneSpread, -maxCourtX, maxCourtX), y, laneEndZ);
+        var blockedSecondaryEnd = new Vec3(System.Math.Clamp(closedCenterX + coneSpread, -maxCourtX, maxCourtX), y, laneEndZ);
+        var openStart = attackOrigin;
+        var openEnd = new Vec3(openSpot.X, y, laneEndZ);
+        var diggerSpot = new Vec3(openSpot.X, y, openSpot.Z);
+
+        var overlay = new FunnelOverlayGeometry(
+            decision.Mode,
+            attackOrigin,
+            blockedStart,
+            blockedEnd,
+            blockedSecondaryEnd,
+            openStart,
+            openEnd,
+            diggerSpot);
+
+        return new FunnelDefensePlan(decision, shiftedBlocks, diggers, overlay);
+    }
 }

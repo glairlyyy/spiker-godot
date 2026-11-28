@@ -29,3 +29,4 @@
 - **P1.5:** Emergent `PlayRecognizer` + live `MatchBoxScore` (`K / B / A / D / E`) on HUD — **DONE**
 - **P1.6:** Real 3D Block Deflection Physics (`Stuff`, `SoftTouch`, sideways `ToolEdge`, and power-vs-`BlockStiffness` `Breakthrough`) — **DONE**
 - **P1.7:** Real-Input Perception AI (`Wit`-sampled live trajectory reading fooled by Magnus dip & Float wobble, `MINE!` / `SEAM?` receiver coordination, real MB `DECOY!` runs vs `Read`/`Commit` live-ball-velocity blockers, and `AI Sight [G]` overlay) — **DONE**
+- **P1.8:** Emergent Advanced Tactics + Full 6-Tier Tempo Ladder (`Minus Tempo` pre-touch MB jump + fast flat set + real `WHIFF!` on setter error, `FirstQuick` A/B/C zones, curved `Slide`, `Back-Set`, `Sync` multi-attacker approaches, `Block Funnel` `TakeCross`/`TakeLine` + digger shifts + floor lines under `[G]`, tactical `Seam`/`Weak`/`Short` serves, Touch-2 Front-Row `Setter Dump`, intentional `ToolEdge` block-out aiming) — **DONE**

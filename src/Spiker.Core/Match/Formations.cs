@@ -18,7 +18,14 @@ public sealed record FormationConfig(
     float AttackWingWidthRatio = 0.78f,
     float AttackTakeoffDepthRatio = 0.11f,
     float WingTakeoffExtraDepthRatio = 0.025f,
-    float PipeTakeoffBehindLineMarginRatio = 0.06f
+    float PipeTakeoffBehindLineMarginRatio = 0.06f,
+    float QuickAZoneOffsetRatio = 0.16f,
+    float QuickBZoneOffsetRatio = 0.42f,
+    float QuickCZoneOffsetRatio = 0.24f,
+    float SlideStartOffsetRatio = 0.08f,
+    float SlideApexOffsetRatio = 0.34f,
+    float SlideFinishWidthRatio = 0.72f,
+    float ApproachStartExtraDepthRatio = 0.16f
 )
 {
     public static readonly FormationConfig Default = new();
@@ -128,5 +135,83 @@ public static class Formations
                 0f,
                 baseTakeoffZ)
         };
+    }
+
+    /// <summary>
+    /// Computes setter-relative Quick A (tight front), B (gap front), or C (behind setter) takeoff spot.
+    /// </summary>
+    public static Vec3 QuickZoneSpot(
+        CourtSide side,
+        QuickZone zone,
+        Vec3 setterPos,
+        CourtSpec court,
+        FormationConfig? config = null)
+    {
+        var cfg = config ?? FormationConfig.Default;
+        float s = (int)side;
+        float hw = court.HalfWidth;
+        float hl = court.HalfLength;
+
+        // Setter faces toward the left-front wing (+s in X); behind setter is toward the right antenna (-s in X).
+        float rawX = zone switch
+        {
+            QuickZone.A => setterPos.X + s * hw * cfg.QuickAZoneOffsetRatio,
+            QuickZone.B => setterPos.X + s * hw * cfg.QuickBZoneOffsetRatio,
+            QuickZone.C => setterPos.X - s * hw * cfg.QuickCZoneOffsetRatio,
+            _ => setterPos.X + s * hw * cfg.QuickAZoneOffsetRatio
+        };
+
+        float clampedX = System.Math.Clamp(rawX, -hw * 0.84f, hw * 0.84f);
+        float z = s * hl * cfg.AttackTakeoffDepthRatio;
+        return new Vec3(clampedX, 0f, z);
+    }
+
+    /// <summary>
+    /// Computes a 3-waypoint curved Slide approach path for a front-row Middle Blocker running behind the setter
+    /// toward the opposite right-side antenna.
+    /// </summary>
+    public static IReadOnlyList<Vec3> SlideWaypoints(
+        CourtSide side,
+        Vec3 setterPos,
+        CourtSpec court,
+        FormationConfig? config = null)
+    {
+        var cfg = config ?? FormationConfig.Default;
+        float s = (int)side;
+        float hw = court.HalfWidth;
+        float hl = court.HalfLength;
+
+        float startX = System.Math.Clamp(setterPos.X + s * hw * cfg.SlideStartOffsetRatio, -hw * 0.84f, hw * 0.84f);
+        float midX = System.Math.Clamp(setterPos.X - s * hw * cfg.SlideApexOffsetRatio, -hw * 0.84f, hw * 0.84f);
+        float endX = System.Math.Clamp(-s * hw * cfg.SlideFinishWidthRatio, -hw * 0.86f, hw * 0.86f);
+
+        float startZ = s * hl * (cfg.AttackTakeoffDepthRatio + cfg.ApproachStartExtraDepthRatio);
+        float midZ = s * hl * (cfg.AttackTakeoffDepthRatio + cfg.ApproachStartExtraDepthRatio * 0.48f);
+        float endZ = s * hl * cfg.AttackTakeoffDepthRatio;
+
+        return new[]
+        {
+            new Vec3(startX, 0f, startZ),
+            new Vec3(midX, 0f, midZ),
+            new Vec3(endX, 0f, endZ)
+        };
+    }
+
+    /// <summary>
+    /// Steps back from a takeoff spot along court depth so attackers run a real synchronized approach during Setting.
+    /// </summary>
+    public static Vec3 ApproachStartSpot(
+        Vec3 takeoffSpot,
+        CourtSide side,
+        CourtSpec court,
+        FormationConfig? config = null)
+    {
+        var cfg = config ?? FormationConfig.Default;
+        float s = (int)side;
+        float stepBackZ = takeoffSpot.Z + s * court.HalfLength * cfg.ApproachStartExtraDepthRatio;
+        float clampedZ = s < 0f
+            ? System.Math.Clamp(stepBackZ, -court.HalfLength * 0.92f, -court.HalfLength * 0.14f)
+            : System.Math.Clamp(stepBackZ, court.HalfLength * 0.14f, court.HalfLength * 0.92f);
+        return new Vec3(takeoffSpot.X, 0f, clampedZ);
     }
 }
