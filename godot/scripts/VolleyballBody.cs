@@ -12,7 +12,7 @@ public partial class VolleyballBody : RigidBody3D
 {
     public event Action<Vector3, bool, CourtSide>? FloorHit;
     public event Action<Vector3>? NetHit;
-    public event Action<Vector3, PlayerAgent>? BlockHit;
+    public event Action<Vector3, PlayerAgent, Vector3>? BlockHit;
     public event Action<Vector3, CourtSide>? NetCrossed;
     public event Action<Vector3>? AntennaFault;
 
@@ -25,6 +25,7 @@ public partial class VolleyballBody : RigidBody3D
     private double _lastBlockTimeSec = -1.0;
     private double _launchTimeSec = -1.0;
     private Vector3 _prevPos;
+    private Vector3 _preImpactVelocity;
 
     private BallFlightMode _flightMode = BallFlightMode.Standard;
     private float _extraDownAccel;
@@ -170,6 +171,7 @@ public partial class VolleyballBody : RigidBody3D
         PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.Transform, xform);
 
         LinearVelocity = initialVelocity;
+        _preImpactVelocity = initialVelocity;
         // Float serves have near-zero spin (knuckleball); Topspin shots spin visibly faster
         Vector3 spin = angularVelocity ?? (flightMode == BallFlightMode.Float
             ? Vector3.Zero
@@ -193,6 +195,7 @@ public partial class VolleyballBody : RigidBody3D
         _flightMode = BallFlightMode.Standard;
         _extraDownAccel = 0f;
         _prevPos = pos;
+        _preImpactVelocity = Vector3.Zero;
         var xform = new Transform3D(Basis.Identity, pos);
         GlobalTransform = xform;
         PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.Transform, xform);
@@ -200,6 +203,28 @@ public partial class VolleyballBody : RigidBody3D
         AngularVelocity = Vector3.Zero;
         _trailPoints.Clear();
         _trailMeshInstance.Mesh = null;
+    }
+
+    public void ApplyDeflection(Vector3 pos, Vector3 outgoingVelocity, Color? trailColor = null)
+    {
+        Freeze = false;
+        Sleeping = false;
+        _flightMode = BallFlightMode.Standard;
+        _extraDownAccel = 0f;
+
+        var xform = new Transform3D(Basis.Identity, pos);
+        GlobalTransform = xform;
+        PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.Transform, xform);
+
+        LinearVelocity = outgoingVelocity;
+        _preImpactVelocity = outgoingVelocity;
+        Vector3 spin = ComputeNaturalSpin(outgoingVelocity, 1.15f);
+        AngularVelocity = spin;
+        PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.LinearVelocity, outgoingVelocity);
+        PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.AngularVelocity, spin);
+
+        if (trailColor.HasValue)
+            SetTrailColor(trailColor.Value);
     }
 
     private static Vector3 ComputeNaturalSpin(Vector3 vel, float scale = 1.0f)
@@ -221,18 +246,15 @@ public partial class VolleyballBody : RigidBody3D
 
         if (Freeze) return;
 
-        // Real aerodynamic forces while ball is airborne before first bounce
         if (!_reportedFirstBounce)
         {
             _flightElapsed += dt;
             if (_flightMode == BallFlightMode.Topspin && _extraDownAccel > 0f)
             {
-                // Downward Magnus dip making jump serves & spikes dive steeply onto the court
                 ApplyCentralForce(Vector3.Down * (Mass * _extraDownAccel));
             }
             else if (_flightMode == BallFlightMode.Float)
             {
-                // Lateral knuckleball wobble perpendicular to horizontal flight direction
                 Vector3 horiz = new Vector3(LinearVelocity.X, 0f, LinearVelocity.Z);
                 if (horiz.LengthSquared() > 1f)
                 {
@@ -262,6 +284,8 @@ public partial class VolleyballBody : RigidBody3D
             }
         }
         _prevPos = pos;
+        if (LinearVelocity.LengthSquared() > 1f)
+            _preImpactVelocity = LinearVelocity;
 
         _trailPoints.Enqueue(pos);
         while (_trailPoints.Count > MaxTrailPoints)
@@ -323,7 +347,7 @@ public partial class VolleyballBody : RigidBody3D
                 if (blocker != null)
                 {
                     SetTrailColor(new Color(1.0f, 0.85f, 0.15f));
-                    BlockHit?.Invoke(GlobalPosition, blocker);
+                    BlockHit?.Invoke(GlobalPosition, blocker, _preImpactVelocity);
                 }
             }
             return;

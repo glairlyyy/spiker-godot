@@ -614,7 +614,7 @@ public partial class MatchController : Node3D
         UpdateHud();
     }
 
-    private void OnBlockHit(Vector3 worldPos, PlayerAgent blocker)
+    private void OnBlockHit(Vector3 worldPos, PlayerAgent blocker, Vector3 preImpactVelocity)
     {
         if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
 
@@ -623,37 +623,49 @@ public partial class MatchController : Node3D
         _isServeFlight = false;
 
         Vector3 localHit = blocker.BlockHandsBody.ToLocal(worldPos);
-        var kind = BlockBrain.ClassifyBlockContact(localHit.ToCore(), _blockTuning);
+        var deflection = BlockBrain.ResolveBlockDeflection(
+            localHit.ToCore(),
+            preImpactVelocity.ToCore(),
+            blocker.Profile.BlockStiffness,
+            blocker.Side,
+            _blockTuning);
+
+        var kind = deflection.Kind;
         _match.RecordBlockMorale(blocker.Side, blocker.RosterIndex);
         blocker.RefreshProfile();
 
-        if (kind == BlockContactKind.SoftTouch)
-        {
-            var v = _ball.LinearVelocity;
-            _ball.LinearVelocity = new Vector3(v.X * 0.45f, MathF.Max(v.Y, 5.2f), v.Z * 0.45f);
-        }
+        Vector3 outVel = deflection.OutgoingVelocity.ToGodot();
+        float intoBlockerZ = (int)blocker.Side;
+        Vector3 handCenter = blocker.BlockHandsBody.GlobalPosition;
+        float clearOffset = _blockTuning.HandBoxThicknessMeters * 0.5f + _spec.BallRadius + 0.04f;
+        Vector3 releasePos = kind == BlockContactKind.Stuff
+            ? worldPos
+            : new Vector3(worldPos.X, worldPos.Y, handCenter.Z + intoBlockerZ * clearOffset);
 
         Color fxColor = kind switch
         {
             BlockContactKind.Stuff => new Color(1.0f, 0.20f, 0.16f),
+            BlockContactKind.Breakthrough => new Color(1.0f, 0.48f, 0.12f),
             BlockContactKind.SoftTouch => new Color(1.0f, 0.88f, 0.18f),
             _ => Colors.White
         };
         string callout = kind switch
         {
             BlockContactKind.Stuff => "STUFF BLOCK!",
+            BlockContactKind.Breakthrough => "BREAKTHROUGH!",
             BlockContactKind.SoftTouch => "ONE TOUCH!",
             _ => "BLOCK OUT!"
         };
+
+        _ball.ApplyDeflection(releasePos, outVel, trailColor: fxColor);
         _debugVisuals.SpawnImpactEffect(worldPos, callout, fxColor);
 
-        var vel = _ball.LinearVelocity;
-        _activeSide = vel.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB;
+        _activeSide = outVel.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB;
         _phase = RallyPhase.IncomingBall;
         _touchCooldown = 0.15f;
 
-        AssignReceiver(worldPos.ToCore(), vel.ToCore(), drawSimpleArc: true);
-        _statusLine = $"BLOCK {kind.ToString().ToUpper()} by {blocker.Def.Name} ({blocker.Side})!";
+        AssignReceiver(releasePos.ToCore(), outVel.ToCore(), drawSimpleArc: true);
+        _statusLine = $"BLOCK {kind.ToString().ToUpper()} by {blocker.Def.Name} ({blocker.Side}) [{outVel.Length():F1} m/s]!";
         UpdateHud();
     }
 

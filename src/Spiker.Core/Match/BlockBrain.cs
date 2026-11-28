@@ -13,13 +13,14 @@ public enum BlockOrder
 
 public enum BlockContactKind
 {
-    Stuff,     // Center of hands: pressed downward into attacker's court
-    SoftTouch, // Top fingertip edge: slows & pops ball up for defenders
-    ToolEdge   // Outer side edge: deflects off-angle / block-out
+    Stuff,        // Center of strong hands: pressed downward into attacker's court
+    SoftTouch,    // Top fingertip edge: slows & pops ball up for defenders
+    ToolEdge,     // Outer side edge: deflects sharply sideways (block-out)
+    Breakthrough  // Heavy spike overpowers weak block stiffness and smashes through into defender's court
 }
 
 /// <summary>
-/// Centralized, data-driven tuning for 3D blocking hitboxes, double-block spacing, and block coverage.
+/// Centralized, data-driven tuning for 3D blocking hitboxes, deflection physics, double-block spacing, and block coverage.
 /// </summary>
 public sealed record BlockTuning(
     float HandBoxWidthMeters = 0.74f,
@@ -31,14 +32,27 @@ public sealed record BlockTuning(
     float CoverageRadiusRatio = 0.48f,
     float DeepCoverageDepthRatio = 0.68f,
     float SoftTouchTopZoneRatio = 0.25f,
-    float ToolEdgeZoneRatio = 0.22f,
+    float ToolEdgeZoneRatio = 0.24f,
     float WingBlockThresholdWidthRatio = 0.30f,
     float CommitFakePenaltySec = 0.36f,
+    float BreakthroughBaseSpeedThreshold = 26.5f,
+    float BreakthroughRetainedSpeedRatio = 0.58f,
+    float ToolSidewaysDeflectRatio = 0.78f,
+    float ToolForwardCarryRatio = 0.48f,
+    float ToolUpwardPopSpeed = 4.5f,
+    float SoftTouchHorizDamp = 0.45f,
+    float SoftTouchMinUpSpeed = 5.2f,
+    float StuffReturnSpeedRatio = 0.64f,
     float MaxBlockersPerAttack = 2
 )
 {
     public static readonly BlockTuning Default = new();
 }
+
+public readonly record struct BlockDeflectionResult(
+    BlockContactKind Kind,
+    Vec3 OutgoingVelocity
+);
 
 public readonly record struct BlockAssignment(
     int PlayerIndex,
@@ -204,5 +218,68 @@ public static class BlockBrain
             return BlockContactKind.ToolEdge;
 
         return BlockContactKind.Stuff;
+    }
+
+    /// <summary>
+    /// Computes the outgoing 3D ball velocity after striking a blocker's hands based on contact zone,
+    /// incoming spike speed, and the blocker's physical BlockStiffness (Strength + Endurance).
+    /// </summary>
+    public static BlockDeflectionResult ResolveBlockDeflection(
+        Vec3 localHitOffset,
+        Vec3 incomingVelocity,
+        float blockStiffness,
+        CourtSide blockerSide,
+        BlockTuning? tuning = null)
+    {
+        var cfg = tuning ?? BlockTuning.Default;
+        var zoneKind = ClassifyBlockContact(localHitOffset, cfg);
+        float inSpeed = incomingVelocity.Length();
+        float intoBlockerCourtZ = (int)blockerSide; // +1 for TeamB, -1 for TeamA
+
+        // 1. Soft Touch (top fingertips): slows ball & pops it high into defender's court
+        if (zoneKind == BlockContactKind.SoftTouch)
+        {
+            var outVel = new Vec3(
+                incomingVelocity.X * cfg.SoftTouchHorizDamp,
+                MathF.Max(incomingVelocity.Y * 0.3f, cfg.SoftTouchMinUpSpeed),
+                intoBlockerCourtZ * MathF.Max(2.2f, MathF.Abs(incomingVelocity.Z) * cfg.SoftTouchHorizDamp)
+            );
+            return new BlockDeflectionResult(BlockContactKind.SoftTouch, outVel);
+        }
+
+        // 2. Sideways Tool / Block-Out (outer edge of hands): deflects sharply sideways off the edge!
+        if (zoneKind == BlockContactKind.ToolEdge)
+        {
+            float sideDir = localHitOffset.X >= 0f ? 1f : -1f;
+            float outX = sideDir * MathF.Max(6.5f, inSpeed * cfg.ToolSidewaysDeflectRatio);
+            float outZ = intoBlockerCourtZ * MathF.Max(3.0f, MathF.Abs(incomingVelocity.Z) * cfg.ToolForwardCarryRatio);
+            var outVel = new Vec3(outX, cfg.ToolUpwardPopSpeed, outZ);
+            return new BlockDeflectionResult(BlockContactKind.ToolEdge, outVel);
+        }
+
+        // 3. Breakthrough (heavy spike overpowering weak block hands): smashes through into defender's court!
+        float stiffness = System.Math.Clamp(blockStiffness, 0.30f, 1.0f);
+        float breakThreshold = cfg.BreakthroughBaseSpeedThreshold * stiffness;
+        if (inSpeed > breakThreshold)
+        {
+            float retain = cfg.BreakthroughRetainedSpeedRatio;
+            var outVel = new Vec3(
+                incomingVelocity.X * retain + localHitOffset.X * 2.5f,
+                MathF.Min(-1.8f, incomingVelocity.Y * retain),
+                intoBlockerCourtZ * MathF.Max(4.5f, MathF.Abs(incomingVelocity.Z) * retain)
+            );
+            return new BlockDeflectionResult(BlockContactKind.Breakthrough, outVel);
+        }
+
+        // 4. Stuff Block (solid center of strong hands): pressed sharply downward back into attacker's court!
+        float backToAttackerZ = -intoBlockerCourtZ;
+        float returnSpeed = MathF.Max(5.5f, inSpeed * cfg.StuffReturnSpeedRatio * stiffness);
+        float tiltRad = cfg.PressTiltDegrees * (MathF.PI / 180f);
+        var stuffVel = new Vec3(
+            incomingVelocity.X * 0.35f + localHitOffset.X * 3.0f,
+            -MathF.Max(3.2f, returnSpeed * MathF.Sin(tiltRad) + 2.2f),
+            backToAttackerZ * returnSpeed * MathF.Cos(tiltRad)
+        );
+        return new BlockDeflectionResult(BlockContactKind.Stuff, stuffVel);
     }
 }
