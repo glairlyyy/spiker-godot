@@ -236,7 +236,8 @@ public static class RallyBrain
         CourtSpec court,
         Random rng,
         MatchTuning? tuning = null,
-        TeamOrders? orders = null)
+        TeamOrders? orders = null,
+        Vec3? fromPos = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var ord = orders ?? TeamOrders.Default;
@@ -248,7 +249,8 @@ public static class RallyBrain
         float depthRatio = cfg.ServeMinDepthRatio + (float)rng.NextDouble() * (cfg.ServeMaxDepthRatio - cfg.ServeMinDepthRatio);
         float aimZ = targetSideSign * (court.HalfLength * depthRatio);
 
-        var from = new Vec3(0.15f * court.HalfWidth * (int)servingSide, court.NetHeight, (int)servingSide * (court.HalfLength + court.BallRadius * 2.5f));
+        var spot = Formations.ServeSpot(servingSide, court);
+        var from = fromPos ?? new Vec3(spot.X, prof.StandingReach, spot.Z);
         var aim = new Vec3(aimX, court.BallRadius, aimZ);
 
         bool useJumpServe = ord.Serve switch

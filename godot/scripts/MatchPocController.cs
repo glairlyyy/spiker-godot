@@ -169,8 +169,15 @@ public partial class MatchPocController : Node3D
         ResetTeamPositions(_teamA, _agentsA);
         ResetTeamPositions(_teamB, _agentsB);
 
-        var servePos = new Vector3(0.15f * _spec.HalfWidth * (int)_match.ServingSide, 1.5f, (int)_match.ServingSide * (_spec.HalfLength + _spec.BallRadius * 2.5f));
-        _ball.ParkAt(servePos);
+        // Place the serving player physically behind the endline holding the ball
+        var servingSide = _match.ServingSide;
+        var (_, servingAgents) = GetSide(servingSide);
+        int serverIdx = _match.CurrentServerIndex(servingSide);
+        var serveSpot = Formations.ServeSpot(servingSide, _spec);
+        servingAgents[serverIdx].TeleportTo(serveSpot.ToGodot());
+
+        var ballHoldPos = new Vector3(serveSpot.X, 1.35f, serveSpot.Z - (int)servingSide * 0.25f);
+        _ball.ParkAt(ballHoldPos);
         _landingMarker.Visible = false;
         _intendedMarker.Visible = false;
         _trajectoryLine.Mesh = null;
@@ -208,14 +215,28 @@ public partial class MatchPocController : Node3D
 
         int serverIdx = _match.CurrentServerIndex(servingSide);
         var serverAgent = servingAgents[serverIdx];
+
+        // Stand server strictly behind the endline and launch ball directly from their contact hand
+        var serveSpot = Formations.ServeSpot(servingSide, _spec);
+        serverAgent.TeleportTo(serveSpot.ToGodot());
         serverAgent.OnHitBall();
 
         var liveDef = serverAgent.Def with { Stats = serverAgent.LiveState!.LiveStats };
-        var from = new Vec3(0.15f * _spec.HalfWidth * (int)servingSide, _spec.NetHeight, (int)servingSide * (_spec.HalfLength + _spec.BallRadius * 2.5f));
-        var shot = RallyBrain.ComputeServe(liveDef, servingSide, _spec, _rng, orders: orders);
+        bool isJumpServe = orders.Serve == ServeOrder.Jump
+            || (orders.Serve == ServeOrder.Auto && liveDef.Stats.Strength >= MatchTuning.Default.JumpServeMinStrength);
+
+        if (isJumpServe)
+            serverAgent.TriggerJump(asBlock: false);
+
+        float contactY = isJumpServe ? serverAgent.Profile.MaxReachHeight - 0.15f : serverAgent.Profile.StandingReach;
+        var from = new Vec3(serveSpot.X, contactY, serveSpot.Z - (int)servingSide * 0.2f);
+        var shot = RallyBrain.ComputeServe(liveDef, servingSide, _spec, _rng, orders: orders, fromPos: from);
 
         _ball.Launch(from.ToGodot(), shot.ActualVelocity.ToGodot(), trailColor: Colors.White);
         _touchCooldown = 0.25f;
+
+        // Server immediately sprints onto the court into their defensive Base slot after serving!
+        TransitionSideToBase(servingSide);
 
         _activeSide = Opposite(servingSide);
         _phase = RallyPhase.IncomingBall;

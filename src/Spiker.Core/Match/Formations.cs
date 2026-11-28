@@ -76,6 +76,18 @@ public static class Formations
     }
 
     /// <summary>
+    /// Legal FIVB serving position strictly behind the endline on the server's Back-Right side.
+    /// </summary>
+    public static Vec3 ServeSpot(CourtSide side, CourtSpec court, FormationConfig? config = null)
+    {
+        var cfg = config ?? FormationConfig.Default;
+        float s = (int)side;
+        float x = s * -court.HalfWidth * (cfg.BackSlotWidthRatio * 0.65f);
+        float z = s * (court.HalfLength + court.BallRadius * 4.5f);
+        return new Vec3(x, 0f, z);
+    }
+
+    /// <summary>
     /// Dynamic attack takeoff spot: Front-Row attacks near the net; Back-Row attacks behind the 3m Attack Line (Pipe!).
     /// </summary>
     public static Vec3 AttackSpot(
