@@ -1,3 +1,4 @@
+using Spiker.Core.Ball;
 using Spiker.Core.Court;
 using Spiker.Core.Match;
 using Spiker.Core.Math;
@@ -83,9 +84,11 @@ public class MatchStateTests
                 for (int i = 0; i < 25; i++)
                 {
                     var shot = RallyBrain.ComputeServe(server, CourtSide.TeamA, court, rng, orders: new TeamOrders(Serve: order), fromPos: from);
+                    Assert.Equal(order == ServeOrder.Jump ? BallFlightMode.Topspin : BallFlightMode.Float, shot.FlightMode);
+                    float effG = court.Gravity + shot.ExtraDownwardAccel;
                     float tNet = -from.Z / shot.IdealVelocity.Z;
                     Assert.True(tNet > 0f);
-                    float yAtNet = from.Y + shot.IdealVelocity.Y * tNet - 0.5f * court.Gravity * tNet * tNet;
+                    float yAtNet = from.Y + shot.IdealVelocity.Y * tNet - 0.5f * effG * tNet * tNet;
                     Assert.True(yAtNet >= court.NetHeight + 0.35f,
                         $"{server.Name} {order} ideal serve hit net: yAtNet={yAtNet:F2}m");
                 }

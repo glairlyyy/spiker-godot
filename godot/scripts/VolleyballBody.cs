@@ -1,11 +1,12 @@
 using Godot;
+using Spiker.Core.Ball;
 using Spiker.Core.Court;
 
 namespace Spiker.Godot;
 
 /// <summary>
-/// Physical 3D volleyball with Jolt-safe teleporting, bulletproof floor/out-of-arena detection,
-/// high-visibility striped spinning mesh, live ground shadow disc, motion trail, and impact flash.
+/// Physical 3D volleyball with Jolt-safe teleporting, Topspin Magnus dip, Float Serve lateral wobble,
+/// antenna/net-crossing detection, striped spinning mesh, live ground shadow disc, and motion trail.
 /// </summary>
 public partial class VolleyballBody : RigidBody3D
 {
@@ -16,11 +17,19 @@ public partial class VolleyballBody : RigidBody3D
     public event Action<Vector3>? AntennaFault;
 
     private readonly CourtSpec _spec = CourtSpec.Default4v4;
+    private readonly AerodynamicsConfig _aero = AerodynamicsConfig.Default;
+    private readonly Random _rng = new();
+
     private bool _reportedFirstBounce;
     private bool _reportedAntennaFault;
     private double _lastBlockTimeSec = -1.0;
     private double _launchTimeSec = -1.0;
     private Vector3 _prevPos;
+
+    private BallFlightMode _flightMode = BallFlightMode.Standard;
+    private float _extraDownAccel;
+    private float _wobblePhase;
+    private float _flightElapsed;
 
     private Node3D _visualRoot = null!;
     private MeshInstance3D _shadowDisc = null!;
@@ -136,7 +145,13 @@ public partial class VolleyballBody : RigidBody3D
         _trailMat.Emission = color;
     }
 
-    public void Launch(Vector3 startPos, Vector3 initialVelocity, Vector3? angularVelocity = null, Color? trailColor = null)
+    public void Launch(
+        Vector3 startPos,
+        Vector3 initialVelocity,
+        Vector3? angularVelocity = null,
+        Color? trailColor = null,
+        BallFlightMode flightMode = BallFlightMode.Standard,
+        float extraDownwardAccel = 0f)
     {
         Freeze = false;
         Sleeping = false;
@@ -145,13 +160,20 @@ public partial class VolleyballBody : RigidBody3D
         _prevPos = startPos;
         _launchTimeSec = Time.GetTicksMsec() / 1000.0;
 
-        // Jolt-safe teleport: update both Node3D transform and PhysicsServer3D body state
+        _flightMode = flightMode;
+        _extraDownAccel = extraDownwardAccel;
+        _flightElapsed = 0f;
+        _wobblePhase = (float)(_rng.NextDouble() * Math.PI * 2.0);
+
         var xform = new Transform3D(Basis.Identity, startPos);
         GlobalTransform = xform;
         PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.Transform, xform);
 
         LinearVelocity = initialVelocity;
-        Vector3 spin = angularVelocity ?? ComputeNaturalSpin(initialVelocity);
+        // Float serves have near-zero spin (knuckleball); Topspin shots spin visibly faster
+        Vector3 spin = angularVelocity ?? (flightMode == BallFlightMode.Float
+            ? Vector3.Zero
+            : ComputeNaturalSpin(initialVelocity, flightMode == BallFlightMode.Topspin ? 1.6f : 0.85f));
         AngularVelocity = spin;
         PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.LinearVelocity, initialVelocity);
         PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.AngularVelocity, spin);
@@ -168,6 +190,8 @@ public partial class VolleyballBody : RigidBody3D
         Freeze = true;
         _reportedFirstBounce = false;
         _reportedAntennaFault = false;
+        _flightMode = BallFlightMode.Standard;
+        _extraDownAccel = 0f;
         _prevPos = pos;
         var xform = new Transform3D(Basis.Identity, pos);
         GlobalTransform = xform;
@@ -178,23 +202,46 @@ public partial class VolleyballBody : RigidBody3D
         _trailMeshInstance.Mesh = null;
     }
 
-    private static Vector3 ComputeNaturalSpin(Vector3 vel)
+    private static Vector3 ComputeNaturalSpin(Vector3 vel, float scale = 1.0f)
     {
         Vector3 horiz = new Vector3(vel.X, 0f, vel.Z);
         if (horiz.LengthSquared() < 0.1f)
-            return new Vector3(4f, 0f, 0f);
+            return new Vector3(4f * scale, 0f, 0f);
         Vector3 axis = horiz.Normalized().Cross(Vector3.Up).Normalized();
-        return axis * Mathf.Clamp(vel.Length() * 1.1f, 4f, 26f);
+        return axis * Mathf.Clamp(vel.Length() * 1.1f * scale, 4f, 34f);
     }
 
     public override void _PhysicsProcess(double delta)
     {
+        float dt = (float)delta;
         Vector3 pos = GlobalPosition;
         float heightScale = Mathf.Clamp(1.15f - pos.Y * 0.12f, 0.45f, 1.15f);
         _shadowDisc.GlobalPosition = new Vector3(pos.X, 0.015f, pos.Z);
         _shadowDisc.Scale = new Vector3(heightScale, 1f, heightScale);
 
         if (Freeze) return;
+
+        // Real aerodynamic forces while ball is airborne before first bounce
+        if (!_reportedFirstBounce)
+        {
+            _flightElapsed += dt;
+            if (_flightMode == BallFlightMode.Topspin && _extraDownAccel > 0f)
+            {
+                // Downward Magnus dip making jump serves & spikes dive steeply onto the court
+                ApplyCentralForce(Vector3.Down * (Mass * _extraDownAccel));
+            }
+            else if (_flightMode == BallFlightMode.Float)
+            {
+                // Lateral knuckleball wobble perpendicular to horizontal flight direction
+                Vector3 horiz = new Vector3(LinearVelocity.X, 0f, LinearVelocity.Z);
+                if (horiz.LengthSquared() > 1f)
+                {
+                    Vector3 sideDir = horiz.Normalized().Cross(Vector3.Up).Normalized();
+                    float wave = MathF.Sin(_flightElapsed * _aero.FloatWobbleFrequencyRad + _wobblePhase);
+                    ApplyCentralForce(sideDir * (Mass * _aero.FloatWobbleAccel * wave));
+                }
+            }
+        }
 
         // Detect crossing the net plane (Z = 0) for Antenna Out and Overpass detection
         if (!_reportedFirstBounce && !_reportedAntennaFault
@@ -254,6 +301,8 @@ public partial class VolleyballBody : RigidBody3D
     {
         if (_reportedFirstBounce) return;
         _reportedFirstBounce = true;
+        _flightMode = BallFlightMode.Standard;
+        _extraDownAccel = 0f;
         var corePos = pos.ToCore();
         bool isIn = _spec.IsInBounds(corePos);
         var side = _spec.SideOf(corePos);
@@ -264,6 +313,8 @@ public partial class VolleyballBody : RigidBody3D
     {
         if (body.IsInGroup("block_hands"))
         {
+            _flightMode = BallFlightMode.Standard;
+            _extraDownAccel = 0f;
             double now = Time.GetTicksMsec() / 1000.0;
             if (now - _lastBlockTimeSec > 0.15 && body.HasMeta("owner_agent"))
             {
@@ -280,6 +331,8 @@ public partial class VolleyballBody : RigidBody3D
 
         if (body.IsInGroup("court_net"))
         {
+            _flightMode = BallFlightMode.Standard;
+            _extraDownAccel = 0f;
             NetHit?.Invoke(GlobalPosition);
             return;
         }

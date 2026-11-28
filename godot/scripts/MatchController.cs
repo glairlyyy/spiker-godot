@@ -243,7 +243,11 @@ public partial class MatchController : Node3D
         var from = new Vec3(serveSpot.X, contactY, serveSpot.Z - (int)servingSide * 0.2f);
         var shot = RallyBrain.ComputeServe(liveDef, servingSide, _spec, _rng, orders: orders, fromPos: from);
 
-        _ball.Launch(from.ToGodot(), shot.ActualVelocity.ToGodot(), trailColor: Colors.White);
+        Color serveTrail = shot.FlightMode == BallFlightMode.Topspin
+            ? new Color(1.0f, 0.55f, 0.18f)
+            : new Color(0.65f, 0.92f, 1.0f);
+        _ball.Launch(from.ToGodot(), shot.ActualVelocity.ToGodot(), trailColor: serveTrail,
+            flightMode: shot.FlightMode, extraDownwardAccel: shot.ExtraDownwardAccel);
         _touchCooldown = 0.25f;
 
         TransitionSideToBase(servingSide);
@@ -251,10 +255,11 @@ public partial class MatchController : Node3D
         _touches.ResetForServe(servingSide);
         _activeSide = Opposite(servingSide);
         _phase = RallyPhase.IncomingBall;
-        float aimErr = _debugVisuals.DrawShotComparison(from, shot, targetY: _spec.BallRadius);
-        AssignReceiver(from, shot.ActualVelocity);
+        float effG = _spec.Gravity + shot.ExtraDownwardAccel;
+        float aimErr = _debugVisuals.DrawShotComparison(from, shot, targetY: _spec.BallRadius, effectiveGravity: effG);
+        AssignReceiver(from, shot.ActualVelocity, effectiveGravity: effG);
 
-        _statusLine = $"{servingTeam.Name}: {liveDef.Name} SERVES [{orders.Serve}] ({shot.ActualVelocity.Length():F1} m/s | Aim Error: {aimErr:F2}m)";
+        _statusLine = $"{servingTeam.Name}: {liveDef.Name} SERVES [{shot.FlightMode}] ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
         UpdateHud();
     }
 
@@ -286,12 +291,13 @@ public partial class MatchController : Node3D
         }
     }
 
-    private void AssignReceiver(Vec3 startPos, Vec3 startVel, bool drawSimpleArc = false)
+    private void AssignReceiver(Vec3 startPos, Vec3 startVel, bool drawSimpleArc = false, float effectiveGravity = -1f)
     {
+        float g = effectiveGravity > 0f ? effectiveGravity : _spec.Gravity;
         if (drawSimpleArc)
-            _debugVisuals.DrawActualOnly(startPos, startVel);
+            _debugVisuals.DrawActualOnly(startPos, startVel, g);
 
-        var pred = BallTrajectory.PredictLanding(startPos, startVel, targetY: 1.05f, gravity: _spec.Gravity);
+        var pred = BallTrajectory.PredictLanding(startPos, startVel, targetY: 1.05f, gravity: g);
         if (!pred.HasValue) return;
 
         var landPos = pred.Value.Position;
@@ -302,7 +308,7 @@ public partial class MatchController : Node3D
 
         if (_touches.LastTouchSide != _activeSide)
         {
-            var floorPred = BallTrajectory.PredictLanding(startPos, startVel, targetY: _spec.BallRadius, gravity: _spec.Gravity);
+            var floorPred = BallTrajectory.PredictLanding(startPos, startVel, targetY: _spec.BallRadius, gravity: g);
             if (floorPred.HasValue && RallyBrain.ShouldLeaveOutBall(floorPred.Value.Position, _spec, team.Roster[candidateIdx].Stats.Wit))
             {
                 _activePlayerIdx = -1;
@@ -499,7 +505,8 @@ public partial class MatchController : Node3D
                 : RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders);
 
             Color trail = emergencySave ? new Color(0.55f, 0.90f, 1.0f) : new Color(1.0f, 0.22f, 0.16f);
-            _ball.Launch(ballPos, shot.ActualVelocity.ToGodot(), trailColor: trail);
+            _ball.Launch(ballPos, shot.ActualVelocity.ToGodot(), trailColor: trail,
+                flightMode: shot.FlightMode, extraDownwardAccel: shot.ExtraDownwardAccel);
             _touchCooldown = 0.20f;
 
             string hitTag = emergencySave
@@ -511,8 +518,9 @@ public partial class MatchController : Node3D
 
             _activeSide = Opposite(_activeSide);
             _phase = RallyPhase.IncomingBall;
-            float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: _spec.BallRadius);
-            AssignReceiver(ballPos.ToCore(), shot.ActualVelocity);
+            float effG = _spec.Gravity + shot.ExtraDownwardAccel;
+            float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: _spec.BallRadius, effectiveGravity: effG);
+            AssignReceiver(ballPos.ToCore(), shot.ActualVelocity, effectiveGravity: effG);
 
             _statusLine = $"{team.Name}: [T{_touches.TouchCount}] {attacker.Def.Name} {hitTag} ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
             UpdateHud();

@@ -106,9 +106,10 @@ public class RotationTests
         for (int i = 0; i < 30; i++)
         {
             var shot = RallyBrain.ComputeSpike(hitter, pipeContact, CourtSide.TeamA, court, rng);
+            float effG = court.Gravity + shot.ExtraDownwardAccel;
             float tNet = -pipeContact.Z / shot.IdealVelocity.Z;
             Assert.True(tNet > 0f);
-            float yAtNet = pipeContact.Y + shot.IdealVelocity.Y * tNet - 0.5f * court.Gravity * tNet * tNet;
+            float yAtNet = pipeContact.Y + shot.IdealVelocity.Y * tNet - 0.5f * effG * tNet * tNet;
             Assert.True(yAtNet > court.NetHeight + court.BallRadius, $"Pipe ideal trajectory hit net: yAtNet={yAtNet:F2}m <= {court.NetHeight:F2}m");
         }
     }

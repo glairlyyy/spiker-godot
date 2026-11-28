@@ -63,7 +63,9 @@ public sealed record MatchTuning(
 public readonly record struct ShotResult(
     Vec3 IdealVelocity,
     Vec3 ActualVelocity,
-    Vec3 AimPoint
+    Vec3 AimPoint,
+    BallFlightMode FlightMode = BallFlightMode.Standard,
+    float ExtraDownwardAccel = 0f
 );
 
 /// <summary>
@@ -261,9 +263,11 @@ public static class RallyBrain
         Random rng,
         MatchTuning? tuning = null,
         TeamOrders? orders = null,
-        Vec3? fromPos = null)
+        Vec3? fromPos = null,
+        AerodynamicsConfig? aero = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
+        var aeroCfg = aero ?? AerodynamicsConfig.Default;
         var ord = orders ?? TeamOrders.Default;
         var prof = server.Stats.ToPhysicalProfile();
         float targetSideSign = -(int)servingSide;
@@ -284,13 +288,16 @@ public static class RallyBrain
             _ => server.Stats.Strength >= cfg.JumpServeMinStrength
         };
 
-        // Analytically guarantee the intended serve passes cleanly over the net at Z = 0
+        var flightMode = useJumpServe ? BallFlightMode.Topspin : BallFlightMode.Float;
+        float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: false);
+        float effGravity = court.Gravity + extraDown;
+
         float targetNetY = court.NetHeight + (useJumpServe ? cfg.JumpServeNetClearanceMeters : cfg.FloatServeNetClearanceMeters);
-        var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(from, aim, targetNetY, court.Gravity, prof.MaxServeSpeed);
+        var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(from, aim, targetNetY, effGravity, prof.MaxServeSpeed);
 
         float coneMult = useJumpServe ? cfg.ServeErrorConeMult * 1.15f : cfg.ServeErrorConeMult * 0.80f;
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * coneMult, rng);
-        return new ShotResult(idealVel, actualVel, aim);
+        return new ShotResult(idealVel, actualVel, aim, flightMode, extraDown);
     }
 
     public static ShotResult ComputePass(
@@ -347,9 +354,11 @@ public static class RallyBrain
         CourtSpec court,
         Random rng,
         MatchTuning? tuning = null,
-        TeamOrders? orders = null)
+        TeamOrders? orders = null,
+        AerodynamicsConfig? aero = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
+        var aeroCfg = aero ?? AerodynamicsConfig.Default;
         var ord = orders ?? TeamOrders.Default;
         var prof = attacker.Stats.ToPhysicalProfile();
         float oppSign = -(int)attackingSide;
@@ -386,33 +395,37 @@ public static class RallyBrain
 
         float minNetClearY = court.NetHeight + cfg.SpikeNetClearanceMeters;
 
+        bool isHeavyTopspin = contactPos.Y >= court.NetHeight + court.BallRadius;
+        var flightMode = isHeavyTopspin ? BallFlightMode.Topspin : BallFlightMode.Standard;
+        float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: true);
+        float effGravity = court.Gravity + extraDown;
+
         Vec3 idealVel;
-        if (contactPos.Y < court.NetHeight + court.BallRadius)
+        if (!isHeavyTopspin)
         {
-            (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, court.NetHeight + cfg.FloatServeNetClearanceMeters, court.Gravity, prof.MaxSpikeSpeed);
+            (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, court.NetHeight + cfg.FloatServeNetClearanceMeters, effGravity, prof.MaxSpikeSpeed);
         }
         else
         {
             float dist = Vec3.Distance(contactPos, aim);
             float desiredSpeed = prof.MaxSpikeSpeed * cfg.SpikeSpeedUsageRatio;
             float flightTime = System.Math.Clamp(dist / desiredSpeed, cfg.SpikeMinFlightSec, cfg.SpikeMaxFlightSec);
-            idealVel = BallTrajectory.SolveForFlightTime(contactPos, aim, flightTime, court.Gravity);
+            idealVel = BallTrajectory.SolveForFlightTime(contactPos, aim, flightTime, effGravity);
 
-            // Analytically guarantee the intended spike/Pipe clears the net plane (Z = 0)
             if (MathF.Abs(idealVel.Z) > 1e-4f)
             {
                 float tNet = -contactPos.Z / idealVel.Z;
                 if (tNet > 0f)
                 {
-                    float yAtNet = contactPos.Y + idealVel.Y * tNet - 0.5f * court.Gravity * tNet * tNet;
+                    float yAtNet = contactPos.Y + idealVel.Y * tNet - 0.5f * effGravity * tNet * tNet;
                     if (yAtNet < minNetClearY)
-                        (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, minNetClearY, court.Gravity, prof.MaxSpikeSpeed);
+                        (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, minNetClearY, effGravity, prof.MaxSpikeSpeed);
                 }
             }
         }
 
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.SpikeErrorConeMult, rng);
-        return new ShotResult(idealVel, actualVel, aim);
+        return new ShotResult(idealVel, actualVel, aim, flightMode, extraDown);
     }
 
     /// <summary>
