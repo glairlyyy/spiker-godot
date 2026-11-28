@@ -668,7 +668,7 @@ public partial class MatchPocController : Node3D
         _speedBtn.Text = $"Speed: {SpeedSteps[_speedIndex]:0.##}x";
 
         _hudLabel.Text =
-            $"SPITE & SPIKE — PHASE 1 COMPLETE (M4)   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({_teamAComp})\n" +
+            $"KILL LINE — PHASE 1 COMPLETE (M4)   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({_teamAComp})\n" +
             $"{_teamA.Name}   {_match.ScoreA}  —  {_match.ScoreB}   {_teamB.Name}   (First to {_rules.PointsToWin})\n" +
             $"{_statusLine}\n" +
             $"{_detailLine}";

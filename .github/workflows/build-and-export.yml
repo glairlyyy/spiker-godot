@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 env:
-  GODOT_VERSION: "4.4.1"
+  GODOT_VERSION: "4.7.2"
   GODOT_STATUS: "stable"
 
 jobs:
@@ -17,10 +17,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup .NET 8
+      - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
       - name: Build Solution
         run: dotnet build Spiker.sln --configuration Release
@@ -29,19 +29,19 @@ jobs:
         run: dotnet test tests/Spiker.Core.Tests/Spiker.Core.Tests.csproj --configuration Release --no-build --verbosity normal
 
   export-windows:
-    name: Export Windows Playable (.exe)
+    name: Export Windows Playable (KillLine.exe)
     needs: test-core
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup .NET 8
+      - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
-      - name: Download Godot 4.4.1 (.NET) & Export Templates
+      - name: Download Godot 4.7.2 (.NET) & Export Templates
         shell: pwsh
         run: |
           $v = "${{ env.GODOT_VERSION }}-${{ env.GODOT_STATUS }}"
@@ -65,18 +65,17 @@ jobs:
           $godotExe = "$env:RUNNER_TEMP\godot\Godot_v${v}_mono_win64\Godot_v${v}_mono_win64_console.exe"
           New-Item -ItemType Directory -Force -Path "build\windows" | Out-Null
 
-          # Pre-import project resources cleanly in headless mode, then export
           & $godotExe --headless --path godot --import --quit
-          & $godotExe --headless --path godot --export-release "Windows Desktop" "../build/windows/SpiteAndSpike.exe"
+          & $godotExe --headless --path godot --export-release "Windows Desktop" "../build/windows/KillLine.exe"
 
-          if (-not (Test-Path "build\windows\SpiteAndSpike.exe")) {
-            Write-Error "Export failed: build\windows\SpiteAndSpike.exe not found"
+          if (-not (Test-Path "build\windows\KillLine.exe")) {
+            Write-Error "Export failed: build\windows\KillLine.exe not found"
             exit 1
           }
 
       - name: Upload Windows Playable Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SpiteAndSpike-Windows
+          name: KillLine-Windows
           path: build/windows/
           retention-days: 30

@@ -1,4 +1,4 @@
-# Spite & Spike (Godot 4) — Agent Instructions
+# KILL LINE (Godot 4.7.2 / .NET 10) — Agent Instructions
 
 ## Hard Rules (Non-Negotiable)
 

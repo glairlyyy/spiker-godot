@@ -1,25 +1,22 @@
-# Spite & Spike — Godot 4 (.NET / C#)
+# KILL LINE — Godot 4.7.2 (.NET / C#)
 
-4v4 physics-driven anime volleyball RPG built in **Godot 4.4 (.NET)** + **C# (.NET 8)**.
+4v4 physics-driven anime volleyball RPG built in **Godot 4.7.2 (.NET)** + **C# (.NET 10 LTS)**.
 Evolved from the JS/Three.js prototype (`glairlyyy/spiker`).
 
 ## Architecture
 
-- **`src/Spiker.Core/`** — Pure C# (.NET 8) library with **zero Godot dependencies**. Owns court geometry, player stats → physical profiles, analytical 3D ball trajectory + Error Cone, AI decisions, and rules. Fully portable to any C# engine or dedicated server.
+- **`src/Spiker.Core/`** — Pure C# (.NET 10) library with **zero Godot dependencies**. Owns court geometry, 5 Body Stats → physical profiles, analytical 3D ball trajectory + Error Cone, AI decisions, and rules. Fully portable to any C# engine or dedicated server.
 - **`tests/Spiker.Core.Tests/`** — Headless xUnit tests (`dotnet test`).
-- **`godot/`** — Godot 4.4 (.NET) presentation & 3D physics layer (Jolt Physics, 3D court, debug hitboxes, camera, HUD). References `Spiker.Core`.
+- **`godot/`** — Godot 4.7.2 (.NET) presentation & 3D physics layer (Jolt Physics, 3D court, debug hitboxes, camera, VoiceBox HUD). References `Spiker.Core`.
 - **`docs/`** — [VOLLEYBALL-GUIDE.md](docs/VOLLEYBALL-GUIDE.md) and [PHASE1-BLUEPRINT.md](docs/PHASE1-BLUEPRINT.md).
 
 ## Quickstart (บนเครื่องของคุณ)
 
-1. **ติดตั้งเครื่องมือ (ครั้งเดียว):**
-   - ดาวน์โหลด **Godot Engine 4.4 (.NET version)** (เลือกตัวที่มีคำว่า **.NET**): https://godotengine.org/download/
-   - ติดตั้ง **.NET 8 SDK**: https://dotnet.microsoft.com/en-us/download/dotnet/8.0
-2. **เปิดโปรเจกต์:**
-   ```bash
-   git clone https://github.com/glairlyyy/spiker-godot.git
-   ```
-   เปิด Godot 4.4 (.NET) → กด **Import** → เลือกไฟล์ `spiker-godot/godot/project.godot` → กด **Run (F5)**.
+- **เล่นเร็วสุด (ไม่ต้องลงอะไรเลย):** เข้าหน้า **Actions** ของ repo → ดาวน์โหลด Artifact `KillLine-Windows` → แตกไฟล์แล้วดับเบิลคลิก `KillLine.exe`
+- **เปิดแก้ไขใน Godot Editor:**
+  1. ดาวน์โหลด **Godot Engine 4.7.2 (.NET version)**: https://godotengine.org/download/
+  2. ติดตั้ง **.NET 10 SDK**: https://dotnet.microsoft.com/en-us/download/dotnet/10.0
+  3. `git clone https://github.com/glairlyyy/spiker-godot.git` → เปิด `godot/project.godot` → กด **F5**
 
 ## Phase 1 Controls (4v4 Physics Rally + 3D Block + VoiceBox Tactical HUD)
 

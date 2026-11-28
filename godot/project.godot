@@ -1,13 +1,13 @@
 ; Engine configuration file.
-; Generated for Spite & Spike (Godot 4.4 .NET / C#).
+; Generated for KILL LINE (Godot 4.7.2 .NET / C#).
 
 config_version=5
 
 [application]
 
-config/name="Spite & Spike"
+config/name="KILL LINE"
 run/main_scene="res://scenes/MatchCourt.tscn"
-config/features=PackedStringArray("4.4", "C#", "Forward Plus")
+config/features=PackedStringArray("4.7", "C#", "Forward Plus")
 
 [display]
 
