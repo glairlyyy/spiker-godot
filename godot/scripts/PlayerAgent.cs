@@ -21,13 +21,17 @@ public partial class PlayerAgent : Node3D
     public Vector3 Velocity { get; private set; }
     public bool IsGrounded => GlobalPosition.Y <= 0.01f && Velocity.Y <= 0.01f;
     public bool IsBlocking { get; private set; }
+    public bool IsFrontRow { get; private set; } = true;
+    public float RecoveryRemainingSec => _recoveryTimer;
     public AnimatableBody3D BlockHandsBody { get; private set; } = null!;
 
     private CollisionShape3D _blockCollider = null!;
     private MeshInstance3D _blockVisual = null!;
+    private Node3D _bodyVisualRoot = null!;
     private Label3D _overheadLabel = null!;
     private Vector3 _moveTarget;
     private float _reactionTimer;
+    private float _recoveryTimer;
     private float _gravity = 9.81f;
     private bool _debugHitboxVisible = true;
     private BlockTuning _blockTuning = BlockTuning.Default;
@@ -62,6 +66,21 @@ public partial class PlayerAgent : Node3D
         RefreshLabel();
     }
 
+    public void SetFrontRow(bool isFrontRow)
+    {
+        IsFrontRow = isFrontRow;
+        RefreshLabel();
+    }
+
+    public void TriggerDiveRecovery()
+    {
+        // Faster recovery for higher Agility & Flexibility (0.38s..0.72s)
+        float agiFlexNorm = ((Def.Stats.Agility + Def.Stats.Flexibility) * 0.5f - PlayerStats.MinStat)
+            / (PlayerStats.MaxStat - PlayerStats.MinStat);
+        _recoveryTimer = Mathf.Clamp(0.72f - 0.34f * agiFlexNorm, 0.35f, 0.75f);
+        RefreshLabel();
+    }
+
     public void RefreshProfile()
     {
         if (LiveState == null) return;
@@ -77,13 +96,16 @@ public partial class PlayerAgent : Node3D
 
     private void BuildVisuals(Color teamColor)
     {
+        _bodyVisualRoot = new Node3D { Name = "BodyVisual" };
+        AddChild(_bodyVisualRoot);
+
         var body = new MeshInstance3D
         {
             Mesh = new CapsuleMesh { Radius = 0.24f, Height = 1.45f },
             Position = new Vector3(0f, 0.725f, 0f),
             MaterialOverride = new StandardMaterial3D { AlbedoColor = teamColor, Roughness = 0.6f }
         };
-        AddChild(body);
+        _bodyVisualRoot.AddChild(body);
 
         var head = new MeshInstance3D
         {
@@ -91,7 +113,7 @@ public partial class PlayerAgent : Node3D
             Position = new Vector3(0f, 1.62f, 0f),
             MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.95f, 0.88f, 0.80f), Roughness = 0.55f }
         };
-        AddChild(head);
+        _bodyVisualRoot.AddChild(head);
 
         _overheadLabel = new Label3D
         {
@@ -108,14 +130,16 @@ public partial class PlayerAgent : Node3D
     private void RefreshLabel()
     {
         if (_overheadLabel == null) return;
+        string rowTag = IsFrontRow ? "[F]" : "[B]";
+        string diveTag = _recoveryTimer > 0f ? " DIVE" : "";
         if (LiveState == null)
         {
-            _overheadLabel.Text = Def.Name;
+            _overheadLabel.Text = $"{rowTag} {Def.Name}{diveTag}";
             return;
         }
 
         int pct = Mathf.RoundToInt(LiveState.StaminaRatio * 100f);
-        _overheadLabel.Text = $"{Def.Name} ({pct}%)";
+        _overheadLabel.Text = $"{rowTag} {Def.Name} ({pct}%){diveTag}";
         _overheadLabel.Modulate = pct <= 35
             ? new Color(1.0f, 0.35f, 0.30f)
             : pct <= 65
@@ -204,7 +228,10 @@ public partial class PlayerAgent : Node3D
         _moveTarget = GlobalPosition;
         Velocity = Vector3.Zero;
         _reactionTimer = 0f;
+        _recoveryTimer = 0f;
+        if (_bodyVisualRoot != null) _bodyVisualRoot.Rotation = Vector3.Zero;
         SetBlockActive(false);
+        RefreshLabel();
     }
 
     private void SetBlockActive(bool active)
@@ -223,9 +250,24 @@ public partial class PlayerAgent : Node3D
         if (_reactionTimer > 0f)
             _reactionTimer = MathF.Max(0f, _reactionTimer - dt);
 
+        if (_recoveryTimer > 0f)
+        {
+            _recoveryTimer = MathF.Max(0f, _recoveryTimer - dt);
+            // Visual dive/roll tilt while recovering on the floor
+            float tilt = _recoveryTimer > 0f ? Mathf.DegToRad(58f) * -(int)Side : 0f;
+            if (_bodyVisualRoot != null)
+                _bodyVisualRoot.Rotation = new Vector3(Mathf.Lerp(_bodyVisualRoot.Rotation.X, tilt, dt * 14f), 0f, 0f);
+            if (_recoveryTimer <= 0f)
+                RefreshLabel();
+        }
+        else if (_bodyVisualRoot != null && MathF.Abs(_bodyVisualRoot.Rotation.X) > 0.01f)
+        {
+            _bodyVisualRoot.Rotation = new Vector3(Mathf.Lerp(_bodyVisualRoot.Rotation.X, 0f, dt * 14f), 0f, 0f);
+        }
+
         Vector3 vel = Velocity;
 
-        if (_reactionTimer <= 0f)
+        if (_reactionTimer <= 0f && _recoveryTimer <= 0f)
         {
             Vector3 toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
             float dist = toTarget.Length();
@@ -242,6 +284,11 @@ public partial class PlayerAgent : Node3D
                 vel.X = Mathf.MoveToward(vel.X, 0f, Profile.Acceleration * dt);
                 vel.Z = Mathf.MoveToward(vel.Z, 0f, Profile.Acceleration * dt);
             }
+        }
+        else
+        {
+            vel.X = Mathf.MoveToward(vel.X, 0f, Profile.Acceleration * dt);
+            vel.Z = Mathf.MoveToward(vel.Z, 0f, Profile.Acceleration * dt);
         }
 
         if (!IsGrounded || vel.Y > 0f)

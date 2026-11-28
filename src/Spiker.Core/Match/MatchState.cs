@@ -81,6 +81,8 @@ public sealed class MatchState
     public StaminaTuning Stamina { get; }
     public int ScoreA { get; private set; }
     public int ScoreB { get; private set; }
+    public int RotationA { get; private set; }
+    public int RotationB { get; private set; }
     public CourtSide ServingSide { get; private set; }
     public CourtSide? Winner { get; private set; }
 
@@ -104,12 +106,51 @@ public sealed class MatchState
     public IReadOnlyList<PlayerMatchState> PlayersOf(CourtSide side) =>
         side == CourtSide.TeamA ? PlayersA : PlayersB;
 
+    public int RotationOf(CourtSide side) => side == CourtSide.TeamA ? RotationA : RotationB;
+
+    /// <summary>
+    /// Returns the 0..3 rotation slot for <paramref name="rosterIndex"/>:
+    /// 0 = Front-Left, 1 = Front-Right, 2 = Back-Right (Server), 3 = Back-Left.
+    /// </summary>
+    public int SlotOf(CourtSide side, int rosterIndex)
+    {
+        int rot = RotationOf(side);
+        return ((rosterIndex + rot) % 4 + 4) % 4;
+    }
+
+    /// <summary>
+    /// Slots 0 and 1 are Front Row (eligible to block and spike at the net).
+    /// Slots 2 and 3 are Back Row (cannot block; must jump behind the 3m line to Pipe).
+    /// </summary>
+    public bool IsFrontRow(CourtSide side, int rosterIndex) => SlotOf(side, rosterIndex) < 2;
+
+    /// <summary>
+    /// Returns the roster index currently in Slot 2 (Back-Right serving position).
+    /// </summary>
+    public int CurrentServerIndex(CourtSide side)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            if (SlotOf(side, i) == 2)
+                return i;
+        }
+        return 0;
+    }
+
     public void RecordPoint(CourtSide pointWinner)
     {
         if (Winner.HasValue) return;
 
+        bool isSideOut = pointWinner != ServingSide;
         if (pointWinner == CourtSide.TeamA) ScoreA++;
         else ScoreB++;
+
+        // FIVB rule: team rotates clockwise by 1 slot ONLY when winning the serve back (Side-out).
+        if (isSideOut)
+        {
+            if (pointWinner == CourtSide.TeamA) RotationA = (RotationA + 1) % 4;
+            else RotationB = (RotationB + 1) % 4;
+        }
 
         ServingSide = pointWinner;
 

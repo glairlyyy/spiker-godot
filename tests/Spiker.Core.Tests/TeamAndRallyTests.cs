@@ -37,9 +37,9 @@ public class TeamAndRallyTests
         var team = TeamPresets.CreateHigh(CourtSide.TeamA, TeamComp.TwinSetter);
         var positions = Formations.GetBasePositions(team, court);
 
-        // Index 0 is S1, index 3 is S2
+        // S1 is at index 0; PickSetter should pick S2 (the other Setter)
         int chosenSetter = RallyBrain.PickSetter(team, positions, passerIndex: 0, court);
-        Assert.Equal(3, chosenSetter);
+        Assert.NotEqual(0, chosenSetter);
         Assert.Equal(Role.Setter, team.Roster[chosenSetter].Role);
     }
 
@@ -47,11 +47,12 @@ public class TeamAndRallyTests
     public void PickAttackerAndTempo_OutOfSystemAlwaysForcesThirdHigh()
     {
         var team = TeamPresets.CreateHigh(CourtSide.TeamA, TeamComp.Balanced);
+        int setterIdx = team.Roster.ToList().FindIndex(p => p.Role == Role.Setter);
         var rng = new Random(123);
 
         for (int i = 0; i < 40; i++)
         {
-            var (_, tempo) = RallyBrain.PickAttackerAndTempo(team, setterIndex: 0, inSystem: false, rng);
+            var (_, tempo) = RallyBrain.PickAttackerAndTempo(team, setterIdx, inSystem: false, rng);
             Assert.Equal(AttackTempo.ThirdHigh, tempo);
         }
     }
@@ -61,6 +62,8 @@ public class TeamAndRallyTests
     {
         var med = TeamPresets.CreateMedium(CourtSide.TeamA, TeamComp.Balanced);
         var high = TeamPresets.CreateHigh(CourtSide.TeamA, TeamComp.Balanced);
+        int medSetter = med.Roster.ToList().FindIndex(p => p.Role == Role.Setter);
+        int highSetter = high.Roster.ToList().FindIndex(p => p.Role == Role.Setter);
         var rngMed = new Random(7);
         var rngHigh = new Random(7);
 
@@ -68,9 +71,9 @@ public class TeamAndRallyTests
         int highQuicks = 0;
         for (int i = 0; i < 100; i++)
         {
-            if (RallyBrain.PickAttackerAndTempo(med, 0, inSystem: true, rngMed).Tempo == AttackTempo.FirstQuick)
+            if (RallyBrain.PickAttackerAndTempo(med, medSetter, inSystem: true, rngMed).Tempo == AttackTempo.FirstQuick)
                 medQuicks++;
-            if (RallyBrain.PickAttackerAndTempo(high, 0, inSystem: true, rngHigh).Tempo == AttackTempo.FirstQuick)
+            if (RallyBrain.PickAttackerAndTempo(high, highSetter, inSystem: true, rngHigh).Tempo == AttackTempo.FirstQuick)
                 highQuicks++;
         }
 

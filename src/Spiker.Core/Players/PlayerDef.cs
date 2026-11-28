@@ -66,20 +66,35 @@ public static class TeamPresets
 
     private static TeamDef BuildTeam(string name, CourtSide side, TeamComp comp, float baseStat)
     {
-        Role flexRole = comp switch
-        {
-            TeamComp.TwinTowers => Role.MiddleBlocker,
-            TeamComp.TwinSetter => Role.Setter,
-            _ => Role.WingSpiker
-        };
-
         string prefix = side == CourtSide.TeamA ? "A" : "B";
-        var roster = new List<PlayerDef>
+
+        // Place duplicate roles at opposite rotation slots (0 and 2) so they NEVER occupy Front Row together:
+        // Balanced:   [WS1, S1,  WS2, MB1] -> always 1 WS in Front Row
+        // TwinTowers: [MB1, S1,  MB2, WS1] -> always 1 MB in Front Row
+        // TwinSetter: [S1,  MB1, S2,  WS1] -> always 1 S in Back Row (sets) & 1 S in Front Row (attack/dump)
+        var roster = comp switch
         {
-            MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat),
-            MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat),
-            MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat),
-            MakePlayer($"{prefix}_F4", flexRole == Role.Setter ? "S2" : flexRole == Role.MiddleBlocker ? "MB2" : "WS2", flexRole, baseStat)
+            TeamComp.TwinTowers => new List<PlayerDef>
+            {
+                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat),
+                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat),
+                MakePlayer($"{prefix}_MB2", "MB2", Role.MiddleBlocker, baseStat),
+                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat)
+            },
+            TeamComp.TwinSetter => new List<PlayerDef>
+            {
+                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat),
+                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat),
+                MakePlayer($"{prefix}_S2", "S2", Role.Setter, baseStat),
+                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat)
+            },
+            _ => new List<PlayerDef>
+            {
+                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat),
+                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat),
+                MakePlayer($"{prefix}_WS2", "WS2", Role.WingSpiker, baseStat),
+                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat)
+            }
         };
 
         return new TeamDef(name, side, roster);

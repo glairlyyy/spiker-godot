@@ -5,40 +5,31 @@ using Spiker.Core.Players;
 namespace Spiker.Core.Match;
 
 /// <summary>
-/// Normalized court ratios (0..1 of HalfWidth / HalfLength) for dynamic, resolution-independent 4v4 formations.
-/// Resizing CourtSpec automatically scales every player spot without hardcoded meter offsets.
+/// Normalized court ratios (0..1 of HalfWidth / HalfLength) for dynamic 4v4 formations and 2-Front/2-Back rotation slots.
 /// </summary>
 public sealed record FormationConfig(
-    float FrontDepthRatio = 0.23f,
-    float MidDepthRatio = 0.52f,
-    float BackDepthRatio = 0.70f,
-    float WingWidthRatio = 0.62f,
-    float SecondaryWingWidthRatio = 0.40f,
+    float FrontDepthRatio = 0.22f,
+    float BackDepthRatio = 0.66f,
+    float FrontSlotWidthRatio = 0.48f,
+    float BackSlotWidthRatio = 0.56f,
     float SetterZoneXRatio = 0.18f,
     float SetterZoneDepthRatio = 0.145f,
     float MiddleOffsetXRatio = 0.14f,
-    float TwinMiddleWidthRatio = 0.28f,
     float AttackWingWidthRatio = 0.78f,
     float AttackTakeoffDepthRatio = 0.11f,
     float WingTakeoffExtraDepthRatio = 0.025f,
-    float TwinSetterBackXRatio = 0.35f,
-    float TwinTowersSetterXRatio = 0.45f,
-    float TwinTowersSetterDepthRatio = 0.39f
+    float PipeTakeoffBehindLineMarginRatio = 0.06f
 )
 {
     public static readonly FormationConfig Default = new();
 }
 
 /// <summary>
-/// Dynamically computes court positions for any 4v4 TeamDef (regardless of roster order or court size)
-/// using normalized FormationConfig ratios and role ordinals instead of hardcoded indices or meter literals.
+/// Dynamically computes court positions for any 4v4 TeamDef using 2-Front/2-Back rotation slots
+/// and normalized FormationConfig ratios (zero hardcoded meter literals or roster indices).
 /// </summary>
 public static class Formations
 {
-    /// <summary>
-    /// Computes the 0-based ordinal of a player among teammates sharing the same Role.
-    /// Eliminates hardcoded roster index checks.
-    /// </summary>
     public static int RoleOrdinal(TeamDef team, int playerIndex)
     {
         var role = team.Roster[playerIndex].Role;
@@ -52,9 +43,10 @@ public static class Formations
     }
 
     /// <summary>
-    /// Base defensive/receive positions for all 4 players in roster order, scaled dynamically to <paramref name="court"/>.
+    /// Base 2-Front / 2-Back positions for all 4 players based on current <paramref name="rotationStep"/> (0..3).
+    /// Slot 0 = Front-Left, Slot 1 = Front-Right, Slot 2 = Back-Right (Server), Slot 3 = Back-Left.
     /// </summary>
-    public static Vec3[] GetBasePositions(TeamDef team, CourtSpec court, FormationConfig? config = null)
+    public static Vec3[] GetBasePositions(TeamDef team, CourtSpec court, int rotationStep = 0, FormationConfig? config = null)
     {
         var cfg = config ?? FormationConfig.Default;
         float s = (int)team.Side; // -1 for TeamA, +1 for TeamB
@@ -64,61 +56,18 @@ public static class Formations
         var result = new Vec3[team.Roster.Count];
         for (int i = 0; i < team.Roster.Count; i++)
         {
-            var role = team.Roster[i].Role;
-            int ord = RoleOrdinal(team, i);
-            result[i] = ComputeRoleBasePosition(team.Comp, role, ord, s, hw, hl, cfg);
+            int slot = ((i + rotationStep) % 4 + 4) % 4;
+            result[i] = slot switch
+            {
+                0 => new Vec3(s * hw * cfg.FrontSlotWidthRatio, 0f, s * hl * cfg.FrontDepthRatio),   // Front-Left
+                1 => new Vec3(s * -hw * cfg.FrontSlotWidthRatio, 0f, s * hl * cfg.FrontDepthRatio),  // Front-Right
+                2 => new Vec3(s * -hw * cfg.BackSlotWidthRatio, 0f, s * hl * cfg.BackDepthRatio),    // Back-Right (Server)
+                _ => new Vec3(s * hw * cfg.BackSlotWidthRatio, 0f, s * hl * cfg.BackDepthRatio)      // Back-Left
+            };
         }
         return result;
     }
 
-    private static Vec3 ComputeRoleBasePosition(
-        TeamComp comp,
-        Role role,
-        int ordinal,
-        float sideSign,
-        float hw,
-        float hl,
-        FormationConfig cfg)
-    {
-        return (comp, role, ordinal) switch
-        {
-            // Balanced (S + MB + 2 WS)
-            (TeamComp.Balanced, Role.Setter, _) =>
-                new Vec3(sideSign * -hw * cfg.TwinSetterBackXRatio, 0f, sideSign * hl * cfg.FrontDepthRatio),
-            (TeamComp.Balanced, Role.MiddleBlocker, _) =>
-                new Vec3(0f, 0f, sideSign * hl * (cfg.FrontDepthRatio + 0.05f)),
-            (TeamComp.Balanced, Role.WingSpiker, 0) =>
-                new Vec3(sideSign * hw * cfg.WingWidthRatio, 0f, sideSign * hl * cfg.MidDepthRatio),
-            (TeamComp.Balanced, Role.WingSpiker, _) =>
-                new Vec3(sideSign * -hw * cfg.SecondaryWingWidthRatio, 0f, sideSign * hl * cfg.BackDepthRatio),
-
-            // TwinTowers (S + 2 MB + WS)
-            (TeamComp.TwinTowers, Role.Setter, _) =>
-                new Vec3(sideSign * -hw * cfg.TwinTowersSetterXRatio, 0f, sideSign * hl * cfg.TwinTowersSetterDepthRatio),
-            (TeamComp.TwinTowers, Role.MiddleBlocker, 0) =>
-                new Vec3(sideSign * hw * cfg.TwinMiddleWidthRatio, 0f, sideSign * hl * cfg.FrontDepthRatio),
-            (TeamComp.TwinTowers, Role.MiddleBlocker, _) =>
-                new Vec3(sideSign * -hw * cfg.TwinMiddleWidthRatio, 0f, sideSign * hl * cfg.FrontDepthRatio),
-            (TeamComp.TwinTowers, Role.WingSpiker, _) =>
-                new Vec3(0f, 0f, sideSign * hl * cfg.BackDepthRatio),
-
-            // TwinSetter (2 S + MB + WS)
-            (TeamComp.TwinSetter, Role.Setter, 0) =>
-                new Vec3(sideSign * -hw * cfg.TwinSetterBackXRatio, 0f, sideSign * hl * cfg.FrontDepthRatio),
-            (TeamComp.TwinSetter, Role.Setter, _) =>
-                new Vec3(sideSign * hw * cfg.TwinSetterBackXRatio, 0f, sideSign * hl * cfg.BackDepthRatio),
-            (TeamComp.TwinSetter, Role.MiddleBlocker, _) =>
-                new Vec3(0f, 0f, sideSign * hl * (cfg.FrontDepthRatio + 0.04f)),
-            (TeamComp.TwinSetter, Role.WingSpiker, _) =>
-                new Vec3(sideSign * hw * cfg.WingWidthRatio, 0f, sideSign * hl * cfg.MidDepthRatio),
-
-            _ => new Vec3(0f, 0f, sideSign * hl * cfg.MidDepthRatio)
-        };
-    }
-
-    /// <summary>
-    /// Ideal Setter target zone near the net for an In-System pass.
-    /// </summary>
     public static Vec3 SetterTargetZone(CourtSide side, CourtSpec court, FormationConfig? config = null)
     {
         var cfg = config ?? FormationConfig.Default;
@@ -127,9 +76,14 @@ public static class Formations
     }
 
     /// <summary>
-    /// Dynamic attack takeoff spot near the net resolved by Role and RoleOrdinal (no hardcoded roster indices).
+    /// Dynamic attack takeoff spot: Front-Row attacks near the net; Back-Row attacks behind the 3m Attack Line (Pipe!).
     /// </summary>
-    public static Vec3 AttackSpot(TeamDef team, int playerIndex, CourtSpec court, FormationConfig? config = null)
+    public static Vec3 AttackSpot(
+        TeamDef team,
+        int playerIndex,
+        CourtSpec court,
+        bool isFrontRow = true,
+        FormationConfig? config = null)
     {
         var cfg = config ?? FormationConfig.Default;
         float s = (int)team.Side;
@@ -138,8 +92,15 @@ public static class Formations
         var role = team.Roster[playerIndex].Role;
         int ord = RoleOrdinal(team, playerIndex);
 
-        float baseTakeoffZ = s * hl * cfg.AttackTakeoffDepthRatio;
+        if (!isFrontRow)
+        {
+            // Legal FIVB Back-Row Pipe takeoff strictly behind the 3m Attack Line
+            float pipeZ = s * (court.AttackLineDistance + hl * cfg.PipeTakeoffBehindLineMarginRatio);
+            float pipeX = role == Role.MiddleBlocker ? 0f : (ord == 0 ? 1f : -1f) * s * hw * 0.25f;
+            return new Vec3(pipeX, 0f, pipeZ);
+        }
 
+        float baseTakeoffZ = s * hl * cfg.AttackTakeoffDepthRatio;
         return role switch
         {
             Role.MiddleBlocker => new Vec3(

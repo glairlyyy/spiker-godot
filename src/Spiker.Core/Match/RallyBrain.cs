@@ -7,9 +7,10 @@ namespace Spiker.Core.Match;
 
 public enum AttackTempo
 {
-    FirstQuick,   // Fast 1st tempo (requires In-System + high stats)
-    SecondShoot,  // Medium-fast shoot to wing
-    ThirdHigh     // High safety ball (Out-of-System or raw stats)
+    FirstQuick,   // Fast 1st tempo (Front-Row MB, requires In-System + high stats)
+    SecondShoot,  // Medium-fast shoot to Front-Row wing
+    ThirdHigh,    // High safety ball (Out-of-System or raw stats)
+    BackRowPipe   // Back-Row 3m attack (legal FIVB jump behind Attack Line)
 }
 
 /// <summary>
@@ -19,12 +20,15 @@ public enum AttackTempo
 public sealed record MatchTuning(
     float SoleSetterReceivePenaltySec = 0.22f,
     float NonSetterRolePenaltyMeters = 100f,
+    float FrontRowSetterPreferencePenaltyMeters = 8f,
     float InSystemWidthRatio = 0.58f,
     float InSystemMinDepthRatio = 0.045f,
     float InSystemMaxDepthRatio = 0.36f,
     float QuickMinSetterWit = 72f,
     float QuickMinMiddleAgility = 70f,
     float QuickPickChance = 0.42f,
+    float PipeMinSetterWit = 70f,
+    float PipePickChance = 0.35f,
     float ShootMinSetterWit = 65f,
     float JumpServeMinStrength = 78f,
     float JumpServeApexOverNet = 0.70f,
@@ -36,6 +40,7 @@ public sealed record MatchTuning(
     float QuickApexMargin = 0.35f,
     float ShootApexMargin = 0.85f,
     float HighApexMargin = 1.85f,
+    float PipeApexMargin = 1.25f,
     float SetterErrorConeMult = 0.55f,
     float EmergencySetterErrorConeMult = 1.15f,
     float SpikeSpeedUsageRatio = 0.88f,
@@ -63,11 +68,16 @@ public readonly record struct ShotResult(
 /// </summary>
 public static class RallyBrain
 {
+    /// <summary>
+    /// Picks the fastest available receiver by ETA (ReactionDelay + DiveRecovery + Distance/Speed),
+    /// so healthy teammates automatically cover when a back-row player dives/rolls.
+    /// </summary>
     public static int PickReceiver(
         TeamDef team,
         IReadOnlyList<Vec3> positions,
         Vec3 landingPos,
-        MatchTuning? tuning = null)
+        MatchTuning? tuning = null,
+        IReadOnlyList<float>? recoveryRemainingSec = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
         int setterCount = team.Roster.Count(p => p.Role == Role.Setter);
@@ -80,7 +90,11 @@ public static class RallyBrain
             float dx = landingPos.X - positions[i].X;
             float dz = landingPos.Z - positions[i].Z;
             float dist = MathF.Sqrt(dx * dx + dz * dz);
-            float eta = prof.ReactionDelaySec + dist / prof.MaxRunSpeed;
+            float recovery = recoveryRemainingSec != null && i < recoveryRemainingSec.Count
+                ? recoveryRemainingSec[i]
+                : 0f;
+
+            float eta = prof.ReactionDelaySec + recovery + dist / prof.MaxRunSpeed;
 
             if (setterCount == 1 && team.Roster[i].Role == Role.Setter)
                 eta += cfg.SoleSetterReceivePenaltySec;
@@ -94,13 +108,18 @@ public static class RallyBrain
         return bestIdx;
     }
 
+    /// <summary>
+    /// Picks the Setter for Touch 2 (never the passer). In a 2-Setter (6-2) comp, prefers the Back-Row Setter
+    /// so the Front-Row Setter stays free to attack at the net!
+    /// </summary>
     public static int PickSetter(
         TeamDef team,
         IReadOnlyList<Vec3> positions,
         int passerIndex,
         CourtSpec court,
         MatchTuning? tuning = null,
-        FormationConfig? formation = null)
+        FormationConfig? formation = null,
+        Func<int, bool>? isFrontRow = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var targetZone = Formations.SetterTargetZone(team.Side, court, formation);
@@ -115,6 +134,10 @@ public static class RallyBrain
             float dz = targetZone.Z - positions[i].Z;
             float dist = MathF.Sqrt(dx * dx + dz * dz);
             float score = team.Roster[i].Role == Role.Setter ? dist : dist + cfg.NonSetterRolePenaltyMeters;
+
+            // In 2-Setter comps, prefer the Back-Row Setter to run up & set (keeping 2 attackers in Front Row)
+            if (team.Comp == TeamComp.TwinSetter && team.Roster[i].Role == Role.Setter && isFrontRow != null && isFrontRow(i))
+                score += cfg.FrontRowSetterPreferencePenaltyMeters;
 
             if (score < bestScore)
             {
@@ -139,21 +162,28 @@ public static class RallyBrain
         int setterIndex,
         bool inSystem,
         Random rng,
-        MatchTuning? tuning = null)
+        MatchTuning? tuning = null,
+        Func<int, bool>? isFrontRow = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
-        var candidates = new List<int>();
+        bool Front(int idx) => isFrontRow == null || isFrontRow(idx);
+
+        var frontCandidates = new List<int>();
+        var backCandidates = new List<int>();
         for (int i = 0; i < team.Roster.Count; i++)
         {
-            if (i != setterIndex) candidates.Add(i);
+            if (i == setterIndex) continue;
+            if (Front(i)) frontCandidates.Add(i);
+            else backCandidates.Add(i);
         }
 
         var setter = team.Roster[setterIndex];
         bool setterIsReal = setter.Role == Role.Setter;
 
+        // 1. Try Front-Row 1st-Tempo Quick (grounded difficulty: In-System + high Setter Wit + high MB Agility)
         if (inSystem && setterIsReal && setter.Stats.Wit >= cfg.QuickMinSetterWit)
         {
-            var quickMiddles = candidates
+            var quickMiddles = frontCandidates
                 .Where(i => team.Roster[i].Role == Role.MiddleBlocker && team.Roster[i].Stats.Agility >= cfg.QuickMinMiddleAgility)
                 .ToList();
 
@@ -164,10 +194,25 @@ public static class RallyBrain
             }
         }
 
-        var wings = candidates.Where(i => team.Roster[i].Role == Role.WingSpiker).ToList();
+        // 2. Try Back-Row Pipe (legal 3m attack when In-System + skilled Setter, or when no Front-Row attacker is free)
+        if (backCandidates.Count > 0 && (frontCandidates.Count == 0 || (inSystem && setterIsReal && setter.Stats.Wit >= cfg.PipeMinSetterWit && rng.NextDouble() < cfg.PipePickChance)))
+        {
+            var backWings = backCandidates.Where(i => team.Roster[i].Role == Role.WingSpiker).ToList();
+            int pipeIdx = backWings.Count > 0
+                ? backWings[rng.Next(backWings.Count)]
+                : backCandidates[rng.Next(backCandidates.Count)];
+            return (pipeIdx, AttackTempo.BackRowPipe);
+        }
+
+        // 3. Front-Row Wing / Attacker
+        var pool = frontCandidates.Count > 0 ? frontCandidates : backCandidates;
+        var wings = pool.Where(i => team.Roster[i].Role == Role.WingSpiker).ToList();
         int chosen = wings.Count > 0
             ? wings[rng.Next(wings.Count)]
-            : candidates[rng.Next(candidates.Count)];
+            : pool[rng.Next(pool.Count)];
+
+        if (!Front(chosen))
+            return (chosen, AttackTempo.BackRowPipe);
 
         AttackTempo tempo = (inSystem && setterIsReal && setter.Stats.Wit >= cfg.ShootMinSetterWit)
             ? AttackTempo.SecondShoot
@@ -262,6 +307,7 @@ public static class RallyBrain
         {
             AttackTempo.FirstQuick => cfg.QuickApexMargin,
             AttackTempo.SecondShoot => cfg.ShootApexMargin,
+            AttackTempo.BackRowPipe => cfg.PipeApexMargin,
             _ => cfg.HighApexMargin
         };
 

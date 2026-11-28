@@ -61,24 +61,25 @@ public static class BlockBrain
         CourtSpec court,
         BlockOrder mbOrder,
         bool isCommitPhase,
-        BlockTuning? tuning = null)
+        BlockTuning? tuning = null,
+        Func<int, bool>? isFrontRow = null)
     {
         var cfg = tuning ?? BlockTuning.Default;
         var result = new List<BlockAssignment>();
         float s = (int)defendingTeam.Side;
         float blockZ = s * court.HalfLength * cfg.BlockNetOffsetRatio;
         float clampedX = System.Math.Clamp(attackSpot.X, -court.HalfWidth * 0.85f, court.HalfWidth * 0.85f);
+        bool Front(int idx) => isFrontRow == null || isFrontRow(idx);
 
         if (isCommitPhase)
         {
             if (mbOrder != BlockOrder.Commit)
                 return result;
 
-            // Commit MBs lock onto the middle lane early with zero reaction delay
             int mbOrd = 0;
             for (int i = 0; i < defendingTeam.Roster.Count; i++)
             {
-                if (defendingTeam.Roster[i].Role != Role.MiddleBlocker) continue;
+                if (!Front(i) || defendingTeam.Roster[i].Role != Role.MiddleBlocker) continue;
                 float offset = mbOrd == 0 ? 0f : (mbOrd % 2 == 1 ? cfg.DoubleBlockSeamOffsetMeters : -cfg.DoubleBlockSeamOffsetMeters);
                 float x = System.Math.Clamp(offset, -court.HalfWidth * 0.8f, court.HalfWidth * 0.8f);
                 result.Add(new BlockAssignment(i, new Vec3(x, 0f, blockZ), ApplyReactionDelay: false));
@@ -88,17 +89,18 @@ public static class BlockBrain
             return result;
         }
 
-        // Read phase (after set leaves setter's hands):
-        // Gather eligible blockers sorted by fastest ETA to the attack X along the net
         bool isWingAttack = MathF.Abs(clampedX) >= court.HalfWidth * cfg.WingBlockThresholdWidthRatio;
         var candidates = new List<(int Index, float Eta, int Priority)>();
 
         for (int i = 0; i < defendingTeam.Roster.Count; i++)
         {
+            // FIVB rule: Back-Row players are NOT allowed to block at the net!
+            if (!Front(i)) continue;
+
             var p = defendingTeam.Roster[i];
             if (p.Role == Role.MiddleBlocker && mbOrder == BlockOrder.StayBack)
                 continue;
-            if (p.Role == Role.Setter && !isWingAttack)
+            if (p.Role == Role.Setter && !isWingAttack && isFrontRow == null)
                 continue;
 
             var prof = p.Stats.ToPhysicalProfile();

@@ -182,9 +182,11 @@ public partial class MatchPocController : Node3D
 
     private void ResetTeamPositions(TeamDef team, List<PlayerAgent> agents)
     {
-        var basePos = Formations.GetBasePositions(team, _spec);
+        int rot = _match.RotationOf(team.Side);
+        var basePos = Formations.GetBasePositions(team, _spec, rot);
         for (int i = 0; i < agents.Count; i++)
         {
+            agents[i].SetFrontRow(_match.IsFrontRow(team.Side, i));
             agents[i].TeleportTo(basePos[i].ToGodot());
             agents[i].RefreshProfile();
         }
@@ -202,7 +204,7 @@ public partial class MatchPocController : Node3D
         var (servingTeam, servingAgents) = GetSide(servingSide);
         var orders = OrdersOf(servingSide);
 
-        int serverIdx = RallyBrain.PickServer(servingTeam, _match.ScoreA + _match.ScoreB);
+        int serverIdx = _match.CurrentServerIndex(servingSide);
         var serverAgent = servingAgents[serverIdx];
         serverAgent.OnHitBall();
 
@@ -261,7 +263,8 @@ public partial class MatchPocController : Node3D
         var landPos = pred.Value.Position;
         var (team, agents) = GetSide(_activeSide);
         var positions = agents.Select(a => a.GlobalPosition.ToCore()).ToList();
-        _activePlayerIdx = RallyBrain.PickReceiver(team, positions, landPos);
+        var recoveries = agents.Select(a => a.RecoveryRemainingSec).ToList();
+        _activePlayerIdx = RallyBrain.PickReceiver(team, positions, landPos, recoveryRemainingSec: recoveries);
 
         agents[_activePlayerIdx].SetMoveTarget(landPos.ToGodot(), applyReactionDelay: true);
         _detailLine = $"{team.Name}: {team.Roster[_activePlayerIdx].Name} chasing receive (ETA {pred.Value.Time:F2}s)";
@@ -275,8 +278,13 @@ public partial class MatchPocController : Node3D
 
         var (team, agents) = GetSide(_activeSide);
         var receiver = agents[_activePlayerIdx];
-        if (HorizontalDist(receiver.GlobalPosition, ballPos) > receiver.Profile.DiveReach * 0.72f)
+        float horizDist = HorizontalDist(receiver.GlobalPosition, ballPos);
+        if (horizDist > receiver.Profile.DiveReach * 0.72f)
             return;
+
+        // If the receiver had to stretch/dive far, trigger physical Dive/Roll Recovery!
+        if (horizDist > 0.75f)
+            receiver.TriggerDiveRecovery();
 
         receiver.OnHitBall();
         _passerIdx = _activePlayerIdx;
@@ -290,11 +298,13 @@ public partial class MatchPocController : Node3D
         bool inSystem = RallyBrain.IsInSystem(setSpot, _activeSide, _spec);
 
         var positions = agents.Select(a => a.GlobalPosition.ToCore()).ToList();
-        _setterIdx = RallyBrain.PickSetter(team, positions, _passerIdx, _spec);
+        Func<int, bool> isFront = idx => _match.IsFrontRow(_activeSide, idx);
+        _setterIdx = RallyBrain.PickSetter(team, positions, _passerIdx, _spec, isFrontRow: isFront);
         agents[_setterIdx].SetMoveTarget(setSpot.ToGodot(), applyReactionDelay: true);
 
-        (_attackerIdx, _plannedTempo) = RallyBrain.PickAttackerAndTempo(team, _setterIdx, inSystem, _rng);
-        var atkSpot = Formations.AttackSpot(team, _attackerIdx, _spec);
+        (_attackerIdx, _plannedTempo) = RallyBrain.PickAttackerAndTempo(team, _setterIdx, inSystem, _rng, isFrontRow: isFront);
+        bool atkIsFront = _match.IsFrontRow(_activeSide, _attackerIdx);
+        var atkSpot = Formations.AttackSpot(team, _attackerIdx, _spec, isFrontRow: atkIsFront);
         agents[_attackerIdx].SetMoveTarget(atkSpot.ToGodot(), applyReactionDelay: false);
 
         AssignDefendingBlocks(Opposite(_activeSide), atkSpot, isCommitPhase: true);
@@ -322,7 +332,8 @@ public partial class MatchPocController : Node3D
         var liveSetter = setter.Def with { Stats = setter.LiveState!.LiveStats };
         var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
 
-        var atkSpot = Formations.AttackSpot(team, _attackerIdx, _spec);
+        bool atkIsFront = _match.IsFrontRow(_activeSide, _attackerIdx);
+        var atkSpot = Formations.AttackSpot(team, _attackerIdx, _spec, isFrontRow: atkIsFront);
         var (shot, contactTarget, _) = RallyBrain.ComputeSet(
             liveSetter, liveAttacker, ballPos.ToCore(), atkSpot, _plannedTempo, _spec, _rng);
 
@@ -351,7 +362,9 @@ public partial class MatchPocController : Node3D
         var (defTeam, defAgents) = GetSide(defendingSide);
         var defPositions = defAgents.Select(a => a.GlobalPosition.ToCore()).ToList();
         var mbOrder = OrdersOf(defendingSide).MiddleBlock;
-        var plan = BlockBrain.PlanBlocks(defTeam, defPositions, attackSpot, _spec, mbOrder, isCommitPhase, _blockTuning);
+        var plan = BlockBrain.PlanBlocks(
+            defTeam, defPositions, attackSpot, _spec, mbOrder, isCommitPhase, _blockTuning,
+            isFrontRow: idx => _match.IsFrontRow(defendingSide, idx));
 
         _assignedBlockers.Clear();
         foreach (var b in plan)
@@ -391,14 +404,15 @@ public partial class MatchPocController : Node3D
             _ball.Launch(ballPos, shot.ActualVelocity.ToGodot(), trailColor: new Color(1.0f, 0.22f, 0.16f));
             _touchCooldown = 0.20f;
 
-            SpawnImpactEffect(ballPos, "SPIKE!", new Color(1.0f, 0.28f, 0.20f));
+            string hitTag = _plannedTempo == AttackTempo.BackRowPipe ? "PIPE SPIKE!" : "SPIKE!";
+            SpawnImpactEffect(ballPos, hitTag, new Color(1.0f, 0.28f, 0.20f));
 
             _activeSide = Opposite(_activeSide);
             _phase = RallyPhase.IncomingBall;
             float aimErr = DrawShotComparison(ballPos.ToCore(), shot, targetY: _spec.BallRadius);
             AssignReceiver(ballPos.ToCore(), shot.ActualVelocity);
 
-            _statusLine = $"{team.Name}: {attacker.Def.Name} SPIKES [{orders.SpikeAim}] ({shot.ActualVelocity.Length():F1} m/s | Aim Error: {aimErr:F2}m)";
+            _statusLine = $"{team.Name}: {attacker.Def.Name} {hitTag} [{orders.SpikeAim}] ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
             UpdateHud();
         }
     }
@@ -873,8 +887,8 @@ public partial class MatchPocController : Node3D
         _speedBtn.Text = $"Speed: {SpeedSteps[_speedIndex]:0.##}x";
 
         _hudLabel.Text =
-            $"KILL LINE — PHASE 1 COMPLETE (M4)   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({_teamAComp})\n" +
-            $"{_teamA.Name}   {_match.ScoreA}  —  {_match.ScoreB}   {_teamB.Name}   (First to {_rules.PointsToWin})\n" +
+            $"KILL LINE — PHASE 1 COMPLETE   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({_teamAComp})\n" +
+            $"{_teamA.Name} (ROT {_match.RotationA + 1}/4)   {_match.ScoreA}  —  {_match.ScoreB}   {_teamB.Name} (ROT {_match.RotationB + 1}/4)\n" +
             $"{_statusLine}\n" +
             $"{_detailLine}";
     }
