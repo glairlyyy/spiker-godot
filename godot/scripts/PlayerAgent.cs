@@ -29,6 +29,7 @@ public partial class PlayerAgent : Node3D
     private MeshInstance3D _blockVisual = null!;
     private Node3D _bodyVisualRoot = null!;
     private Label3D _overheadLabel = null!;
+    private IReadOnlyList<PlayerAgent>? _teammates;
     private Vector3 _moveTarget;
     private float _reactionTimer;
     private float _recoveryTimer;
@@ -36,6 +37,9 @@ public partial class PlayerAgent : Node3D
     private bool _debugHitboxVisible = true;
     private BlockTuning _blockTuning = BlockTuning.Default;
     private StaminaTuning _staminaTuning = StaminaTuning.Default;
+    private const float MinTeammateSpacingMeters = 1.15f;
+
+    public void SetTeammates(IReadOnlyList<PlayerAgent> teammates) => _teammates = teammates;
 
     public void Initialize(
         PlayerDef def,
@@ -271,22 +275,23 @@ public partial class PlayerAgent : Node3D
         {
             Vector3 toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
             float dist = toTarget.Length();
+            Vector3 desiredVel = Vector3.Zero;
+
             if (dist > 0.06f)
             {
-                // Kinematic braking speed: smoothly decelerates from exact braking distance so player stops on target without overshooting
                 float brakeSpeed = MathF.Sqrt(2f * Profile.Acceleration * dist);
                 float targetSpeed = MathF.Min(Profile.MaxRunSpeed, brakeSpeed);
-                Vector3 desiredVel = (toTarget / dist) * targetSpeed;
-                Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
-                Vector3 nextHoriz = horizVel.MoveToward(desiredVel, Profile.Acceleration * dt);
-                vel.X = nextHoriz.X;
-                vel.Z = nextHoriz.Z;
+                desiredVel = (toTarget / dist) * targetSpeed;
             }
-            else
-            {
-                vel.X = Mathf.MoveToward(vel.X, 0f, Profile.Acceleration * dt);
-                vel.Z = Mathf.MoveToward(vel.Z, 0f, Profile.Acceleration * dt);
-            }
+
+            // Gentle personal-space separation so teammates never stack on top of each other (skipped during net Double Block)
+            if (!IsBlocking && _teammates != null)
+                desiredVel += ComputeSeparation();
+
+            Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
+            Vector3 nextHoriz = horizVel.MoveToward(desiredVel, Profile.Acceleration * dt);
+            vel.X = nextHoriz.X;
+            vel.Z = nextHoriz.Z;
         }
         else
         {
@@ -315,5 +320,23 @@ public partial class PlayerAgent : Node3D
 
         GlobalPosition = nextPos;
         Velocity = vel;
+    }
+
+    private Vector3 ComputeSeparation()
+    {
+        if (_teammates == null) return Vector3.Zero;
+        Vector3 push = Vector3.Zero;
+        foreach (var mate in _teammates)
+        {
+            if (mate == this) continue;
+            Vector3 diff = new Vector3(GlobalPosition.X - mate.GlobalPosition.X, 0f, GlobalPosition.Z - mate.GlobalPosition.Z);
+            float d = diff.Length();
+            if (d > 0.001f && d < MinTeammateSpacingMeters)
+            {
+                float strength = (MinTeammateSpacingMeters - d) / MinTeammateSpacingMeters;
+                push += (diff / d) * (strength * Profile.MaxRunSpeed * 0.65f);
+            }
+        }
+        return push;
     }
 }

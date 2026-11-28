@@ -28,7 +28,8 @@ public sealed record BlockTuning(
     float PressTiltDegrees = 18f,
     float BlockNetOffsetRatio = 0.055f,
     float DoubleBlockSeamOffsetMeters = 0.78f,
-    float CoverageRadiusRatio = 0.30f,
+    float CoverageRadiusRatio = 0.48f,
+    float DeepCoverageDepthRatio = 0.68f,
     float SoftTouchTopZoneRatio = 0.25f,
     float ToolEdgeZoneRatio = 0.22f,
     float WingBlockThresholdWidthRatio = 0.30f,
@@ -163,17 +164,23 @@ public static class BlockBrain
             if (i != attackerIndex) others.Add(i);
         }
 
-        // Fan teammates in a defensive coverage semicircle behind/beside the attacker
+        // Place first 2 teammates in a wide coverage arc around the attacker; keep the 3rd deep for long rebounds
         for (int k = 0; k < others.Count; k++)
         {
-            float frac = others.Count == 1 ? 0.5f : (float)k / (others.Count - 1);
-            // Angle from -55 deg to +55 deg behind the attacker
-            float angle = (-0.95f + frac * 1.90f);
+            if (k == others.Count - 1 && others.Count >= 3)
+            {
+                float deepX = System.Math.Clamp(-attackSpot.X * 0.45f, -court.HalfWidth * 0.75f, court.HalfWidth * 0.75f);
+                float deepZ = s * court.HalfLength * cfg.DeepCoverageDepthRatio;
+                map[others[k]] = new Vec3(deepX, 0f, deepZ);
+                continue;
+            }
+
+            float angle = k == 0 ? -0.85f : 0.85f;
             float x = System.Math.Clamp(attackSpot.X + MathF.Sin(angle) * radius, -court.HalfWidth * 0.88f, court.HalfWidth * 0.88f);
             float z = System.Math.Clamp(
-                attackSpot.Z + s * (MathF.Cos(angle) * radius + court.HalfLength * 0.12f),
-                s < 0 ? -court.HalfLength * 0.90f : court.HalfLength * 0.12f,
-                s < 0 ? -court.HalfLength * 0.12f : court.HalfLength * 0.90f
+                attackSpot.Z + s * (MathF.Cos(angle) * radius + court.HalfLength * 0.14f),
+                s < 0 ? -court.HalfLength * 0.90f : court.HalfLength * 0.14f,
+                s < 0 ? -court.HalfLength * 0.14f : court.HalfLength * 0.90f
             );
             map[others[k]] = new Vec3(x, 0f, z);
         }

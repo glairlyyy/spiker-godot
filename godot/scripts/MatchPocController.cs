@@ -146,7 +146,7 @@ public partial class MatchPocController : Node3D
 
     private void SpawnTeam(TeamDef team, IReadOnlyList<PlayerMatchState> states, List<PlayerAgent> list, Color color)
     {
-        var basePos = Formations.GetBasePositions(team, _spec);
+        var basePos = Formations.GetBasePositions(team, _spec, _match.RotationOf(team.Side));
         for (int i = 0; i < team.Roster.Count; i++)
         {
             var agent = new PlayerAgent();
@@ -155,6 +155,8 @@ public partial class MatchPocController : Node3D
             agent.SetDebugHitboxVisible(_showHitboxes);
             list.Add(agent);
         }
+        foreach (var a in list)
+            a.SetTeammates(list);
     }
 
     private void ResetForServe()
@@ -407,6 +409,9 @@ public partial class MatchPocController : Node3D
             string hitTag = _plannedTempo == AttackTempo.BackRowPipe ? "PIPE SPIKE!" : "SPIKE!";
             SpawnImpactEffect(ballPos, hitTag, new Color(1.0f, 0.28f, 0.20f));
 
+            // Attacking team fans back out to 4-corner defensive Base while the ball crosses the net
+            TransitionSideToBase(_activeSide);
+
             _activeSide = Opposite(_activeSide);
             _phase = RallyPhase.IncomingBall;
             float aimErr = DrawShotComparison(ballPos.ToCore(), shot, targetY: _spec.BallRadius);
@@ -415,6 +420,14 @@ public partial class MatchPocController : Node3D
             _statusLine = $"{team.Name}: {attacker.Def.Name} {hitTag} [{orders.SpikeAim}] ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
             UpdateHud();
         }
+    }
+
+    private void TransitionSideToBase(CourtSide side)
+    {
+        var (team, agents) = GetSide(side);
+        var basePos = Formations.GetBasePositions(team, _spec, _match.RotationOf(side));
+        for (int i = 0; i < agents.Count; i++)
+            agents[i].SetMoveTarget(basePos[i].ToGodot(), applyReactionDelay: false);
     }
 
     private void StartBlockDrill()
