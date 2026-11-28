@@ -271,9 +271,12 @@ public partial class PlayerAgent : Node3D
         {
             Vector3 toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
             float dist = toTarget.Length();
-            if (dist > 0.08f)
+            if (dist > 0.06f)
             {
-                Vector3 desiredVel = (toTarget / dist) * MathF.Min(Profile.MaxRunSpeed, dist / MathF.Max(dt, 0.05f));
+                // Kinematic braking speed: smoothly decelerates from exact braking distance so player stops on target without overshooting
+                float brakeSpeed = MathF.Sqrt(2f * Profile.Acceleration * dist);
+                float targetSpeed = MathF.Min(Profile.MaxRunSpeed, brakeSpeed);
+                Vector3 desiredVel = (toTarget / dist) * targetSpeed;
                 Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
                 Vector3 nextHoriz = horizVel.MoveToward(desiredVel, Profile.Acceleration * dt);
                 vel.X = nextHoriz.X;
