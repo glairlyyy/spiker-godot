@@ -1,6 +1,7 @@
 # Godot 4
 .godot/
 godot/.godot/
+build/
 *.translation
 
 # .NET / C#
