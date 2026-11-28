@@ -16,5 +16,6 @@
    - Every commit must pass `dotnet build Spiker.sln` (0 warnings, 0 errors) and `dotnet test tests/Spiker.Core.Tests/Spiker.Core.Tests.csproj`.
 5. **Single-Layer Stats:**
    - Use the 5 Body Stats (`Strength`, `Agility`, `Endurance`, `Flexibility`, `Wit`) + 2 Match Bars (`Stamina`, `Morale`) directly. Do not reintroduce a legacy `power/def/speed/jump` indirection layer or a separate `HP` bar.
-6. **Grounded Tactics & Rare Elements:**
-   - Advanced volleyball tactics (1st-Tempo Quick, Pipe, Jump Topspin Serve, tight Read Block) must remain physically demanding and earned via stats/positioning so Element skills feel rare and impactful.
+6. **Emergent Techniques + Habit/Proficiency vs. Rare Element Skills:**
+   - Normal volleyball techniques (Pipe, 1st-Tempo Quick, Tip, Tool, Jump Serve, Read/Commit) are **never** explicit RPG skill buttons. They emerge from real 3D physics, positioning, Body Stats, and trained **Habits/Proficiency**; the engine **recognizes** successful physical execution (`PIPE KILL!`, `STUFF BLOCK!`, `BLOCK OUT!`, `1ST TEMPO!`) to grant Morale and Element charge.
+   - Explicit **"Skills"** are reserved strictly for rare, life-force-costing **Element** abilities that briefly bend a real physical constraint on court.
