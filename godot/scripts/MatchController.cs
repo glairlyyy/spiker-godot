@@ -33,6 +33,7 @@ public partial class MatchController : Node3D
     private TeamDef _teamA = null!;
     private TeamDef _teamB = null!;
     private MatchState _match = null!;
+    private MatchBoxScore _boxScore = new();
     private TeamOrders _ordersA = TeamOrders.Default;
     private readonly TeamOrders _ordersB = TeamOrders.Default;
 
@@ -50,6 +51,10 @@ public partial class MatchController : Node3D
     private int _attackerIdx = -1;
     private readonly List<int> _assignedBlockers = new();
     private AttackTempo _plannedTempo = AttackTempo.ThirdHigh;
+    private bool _isServeFlight;
+    private bool _clippedNetOnFlight;
+    private bool _blockedOnFinalExchange;
+    private bool _lastAttackWasTip;
     private float _touchCooldown;
     private float _autoNextTimer;
     private bool _showHitboxes = true;
@@ -144,6 +149,7 @@ public partial class MatchController : Node3D
         };
 
         _match = new MatchState(_teamA, _teamB, CourtSide.TeamA, _rules, _staminaTuning);
+        _boxScore = new MatchBoxScore();
         _hud.SetRematchVisible(false);
 
         SpawnTeams();
@@ -253,6 +259,11 @@ public partial class MatchController : Node3D
         TransitionSideToBase(servingSide);
 
         _touches.ResetForServe(servingSide);
+        _isServeFlight = true;
+        _clippedNetOnFlight = false;
+        _blockedOnFinalExchange = false;
+        _lastAttackWasTip = false;
+
         _activeSide = Opposite(servingSide);
         _phase = RallyPhase.IncomingBall;
         float effG = _spec.Gravity + shot.ExtraDownwardAccel;
@@ -330,7 +341,7 @@ public partial class MatchController : Node3D
 
         string faultText = outcome == TouchOutcome.FourHitsFault ? "4 HITS FAULT!" : "DOUBLE CONTACT!";
         _debugVisuals.SpawnImpactEffect(pos, faultText, new Color(1.0f, 0.20f, 0.16f));
-        AwardPoint(Opposite(side), $"{faultText} by {side}");
+        AwardPoint(Opposite(side), $"{faultText} by {side}", landedInBounds: false, wasFault: true, pos);
         return false;
     }
 
@@ -348,6 +359,15 @@ public partial class MatchController : Node3D
 
         if (!TryRecordTouchOrFault(_activeSide, _activePlayerIdx, ballPos))
             return;
+
+        // Credit a defensive Dig whenever digging an attack or block rebound
+        if (!_isServeFlight)
+            _boxScore.RecordDig(_activeSide);
+
+        _isServeFlight = false;
+        _clippedNetOnFlight = false;
+        _blockedOnFinalExchange = false;
+        _lastAttackWasTip = false;
 
         if (horizDist > 0.75f)
             receiver.TriggerDiveRecovery();
@@ -507,6 +527,11 @@ public partial class MatchController : Node3D
                 ? RallyBrain.ComputeFreeBall(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng)
                 : RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders, blockerPositions: blockerPosList);
 
+            _isServeFlight = false;
+            _clippedNetOnFlight = false;
+            _blockedOnFinalExchange = false;
+            _lastAttackWasTip = !emergencySave && shot.FlightMode == BallFlightMode.Standard && shot.ActualVelocity.Length() < 11.5f;
+
             Color trail = emergencySave ? new Color(0.55f, 0.90f, 1.0f) : new Color(1.0f, 0.22f, 0.16f);
             _ball.Launch(ballPos, shot.ActualVelocity.ToGodot(), trailColor: trail,
                 flightMode: shot.FlightMode, extraDownwardAccel: shot.ExtraDownwardAccel);
@@ -514,7 +539,9 @@ public partial class MatchController : Node3D
 
             string hitTag = emergencySave
                 ? "FREE BALL!"
-                : (_plannedTempo == AttackTempo.BackRowPipe ? "PIPE SPIKE!" : "SPIKE!");
+                : _lastAttackWasTip
+                    ? "TIP!"
+                    : (_plannedTempo == AttackTempo.BackRowPipe ? "PIPE SPIKE!" : "SPIKE!");
             _debugVisuals.SpawnImpactEffect(ballPos, hitTag, trail);
 
             TransitionSideToBase(_activeSide);
@@ -553,6 +580,10 @@ public partial class MatchController : Node3D
         _touches.ResetForServe(CourtSide.TeamB);
         _touches.RecordTeamTouch(CourtSide.TeamA, (wsIdx + 1) % 4);
         _touches.RecordTeamTouch(CourtSide.TeamA, (wsIdx + 2) % 4);
+        _isServeFlight = false;
+        _clippedNetOnFlight = false;
+        _blockedOnFinalExchange = false;
+        _lastAttackWasTip = false;
         _activeSide = CourtSide.TeamA;
         _attackerIdx = wsIdx;
         _plannedTempo = AttackTempo.ThirdHigh;
@@ -587,8 +618,9 @@ public partial class MatchController : Node3D
     {
         if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
 
-        // FIVB: block does NOT count as Touch 1 and resets touch count for the defending side
         _touches.RecordBlockTouch(blocker.Side);
+        _blockedOnFinalExchange = true;
+        _isServeFlight = false;
 
         Vector3 localHit = blocker.BlockHandsBody.ToLocal(worldPos);
         var kind = BlockBrain.ClassifyBlockContact(localHit.ToCore(), _blockTuning);
@@ -631,7 +663,6 @@ public partial class MatchController : Node3D
 
         _touches.OnBallCrossedNet(enteredSide);
 
-        // Overpass! A pass or set accidentally drifted across the net onto the opponent's court
         if ((_phase == RallyPhase.Setting || _phase == RallyPhase.Attacking) && enteredSide != _activeSide)
         {
             TransitionSideToBase(_activeSide);
@@ -648,7 +679,7 @@ public partial class MatchController : Node3D
     {
         if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
         _debugVisuals.SpawnImpactEffect(crossPos, "ANTENNA OUT!", new Color(1.0f, 0.20f, 0.16f));
-        AwardPoint(Opposite(_touches.LastTouchSide), $"ANTENNA OUT (last touch: {_touches.LastTouchSide})");
+        AwardPoint(Opposite(_touches.LastTouchSide), $"ANTENNA OUT (last touch: {_touches.LastTouchSide})", landedInBounds: false, wasFault: true, crossPos);
     }
 
     private void OnFloorHit(Vector3 pos, bool isIn, CourtSide landedSide)
@@ -657,12 +688,34 @@ public partial class MatchController : Node3D
 
         CourtSide pointWinner = MatchState.DeterminePointWinner(isIn, landedSide, _touches.LastTouchSide);
         string verdict = isIn ? $"IN on {landedSide}" : $"OUT (last touch: {_touches.LastTouchSide})";
-        AwardPoint(pointWinner, verdict);
+        AwardPoint(pointWinner, verdict, landedInBounds: isIn, wasFault: false, pos);
     }
 
-    private void AwardPoint(CourtSide pointWinner, string reason)
+    private void AwardPoint(CourtSide pointWinner, string reason, bool landedInBounds, bool wasFault, Vector3 impactPos)
     {
+        var recognized = PlayRecognizer.Recognize(new RallyOutcomeContext(
+            Winner: pointWinner,
+            LastTouchSide: _touches.LastTouchSide,
+            LandedInBounds: landedInBounds,
+            WasServeOnly: _isServeFlight,
+            ClippedNetOnFinalFlight: _clippedNetOnFlight,
+            WasBlockedOnFinalExchange: _blockedOnFinalExchange,
+            LastAttackTempo: _plannedTempo,
+            LastAttackWasTip: _lastAttackWasTip,
+            WasFault: wasFault
+        ));
+
+        _boxScore.RecordPlay(pointWinner, recognized);
         _match.RecordPoint(pointWinner);
+
+        if (recognized.WinnerMoraleBonus > 0f)
+        {
+            foreach (var ps in _match.PlayersOf(pointWinner))
+                ps.AddMorale(recognized.WinnerMoraleBonus * 0.5f);
+
+            if (recognized.Kind != RecognizedPlayKind.OpponentError)
+                _debugVisuals.SpawnImpactEffect(impactPos + Vector3.Up * 0.6f, recognized.Callout, new Color(1.0f, 0.88f, 0.18f));
+        }
 
         foreach (var a in _agentsA.Concat(_agentsB))
             a.RefreshProfile();
@@ -671,7 +724,7 @@ public partial class MatchController : Node3D
         {
             _phase = RallyPhase.MatchOver;
             _hud.SetRematchVisible(true);
-            _statusLine = $"SET OVER — {_match.Winner.Value} WINS {_match.ScoreA}–{_match.ScoreB}!";
+            _statusLine = $"SET OVER — {_match.Winner.Value} WINS {_match.ScoreA}–{_match.ScoreB}!  [{recognized.Callout}]";
             _detailLine = "Click [REMATCH] or press [Space] to play again.";
             UpdateHud();
             return;
@@ -680,7 +733,7 @@ public partial class MatchController : Node3D
         _phase = RallyPhase.PointOver;
         _autoNextTimer = 1.8f;
 
-        _statusLine = $"POINT {pointWinner}! ({reason})";
+        _statusLine = $"POINT {pointWinner}! [{recognized.Callout}] ({reason})";
         _detailLine = "Next serve in 1.8s... (or press [Space])";
         UpdateHud();
     }
@@ -688,6 +741,7 @@ public partial class MatchController : Node3D
     private void OnNetHit(Vector3 pos)
     {
         if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
+        _clippedNetOnFlight = true;
         _courtBuilder.TriggerNetShake(0.16f);
         _debugVisuals.SpawnImpactEffect(pos, "NET!", Colors.White);
         _detailLine = $"Ball clipped the NET at y={pos.Y:F2}m!";
@@ -772,6 +826,7 @@ public partial class MatchController : Node3D
     {
         _hud.Refresh(
             _teamA, _teamB, _match, _teamAComp, _ordersA,
-            SpeedSteps[_speedIndex], _cameraCtrl.Mode, _statusLine, _detailLine);
+            SpeedSteps[_speedIndex], _cameraCtrl.Mode, _statusLine, _detailLine,
+            _boxScore.FormatHudLine());
     }
 }

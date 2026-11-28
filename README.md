@@ -18,18 +18,18 @@ Evolved from the JS/Three.js prototype (`glairlyyy/spiker`).
   2. ติดตั้ง **.NET 10 SDK**: https://dotnet.microsoft.com/en-us/download/dotnet/10.0
   3. `git clone https://github.com/glairlyyy/spiker-godot.git` → เปิด `godot/project.godot` → กด **F5**
 
-## Phase 1 Controls (4v4 Physics Rally + 3D Block + VoiceBox Tactical HUD)
+## Phase 1 Controls (4v4 Physics Volleyball + 3D Block + VoiceBox HUD)
 
-- **Clickable VoiceBox Bar (bottom-left):** Serve, Serve Order (`Auto/Float/Jump`), Spike Aim (`Auto/Cross/Line/Tip`), MB Block (`Read/Commit/StayBack`), Speed (`1.0x/0.5x/0.25x`), Hitbox, Arc, and Rematch
+- **Clickable VoiceBox Bar (bottom-left):** Serve, Block Drill, Serve Order (`Auto/Float/Jump`), Spike Aim (`Auto/Cross/Line/Tip`), MB Block (`Read/Commit/StayBack`), Speed (`1.0x/0.5x/0.25x`), Camera (`Broadcast/BehindTeamA/NetSide/FreeOrbit`), Hitbox, Arc, and Rematch
 - **`Space`** — Start serve / next rally / rematch
-- **`1`** — Matchup: **Medium vs Medium**
-- **`2`** — Matchup: **High vs High**
-- **`3`** — Matchup: **Medium vs High** (default)
+- **`1` / `2` / `3`** — Matchups: **Med vs Med** / **High vs High** / **Med vs High**
+- **`4`** — **Block Drill** (immediate set vs Double Block at the net)
 - **`C`** — Cycle Team A's 4th Flex Role (`Balanced: 2 WS` / `TwinTowers: 2 MB` / `TwinSetter: 2 S`)
+- **`V`** — Cycle Camera Mode (`Broadcast` / `BehindTeamA` / `NetSide` / `FreeOrbit` — drag mouse + scroll zoom)
 - **`B`** — Cycle MB Block Order (`Read` / `Commit` / `StayBack`)
 - **`H`** — Toggle 3D Block Hand Debug Hitboxes
 - **`S`** — Cycle Speed (`1.0x` / `0.5x` / `0.25x`)
-- **`T`** — Toggle debug trajectory arc & landing ring
+- **`T`** — Toggle Intended (cyan) vs Actual (red) Aim Arcs + Error Delta line
 
 ## CLI Commands (Build & Test)
 

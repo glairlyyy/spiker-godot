@@ -1,35 +1,29 @@
-# Phase 1 Blueprint — Godot 4 Match Physics POC
+# Phase 1 Blueprint — KILL LINE (Godot 4.7.2 / .NET 10 Match Physics POC)
 
 ## Locked Decisions
 
-- **Platform:** Desktop PC (Windows / Linux / macOS) — Godot 4.4 (.NET)
-- **Language:** C# (.NET 8) split into `Spiker.Core` (engine-agnostic pure C#) + `Spiker.Godot` (Godot 4 presentation/physics)
-- **Physics & RNG:** Godot 3D Physics (Jolt) + **Physical Aim & Error Cone** (no rock-paper-scissors; outs, net hits, stuff blocks, soft touches, and block-outs emerge from real 3D geometry & physics)
-- **Match Control:** Tactical + Role Orders (AI runs/jumps/spikes/blocks physically from Stats + Orders; Cards deferred to Phase 2)
-- **Phase 1 Visuals:** Capsule/Mannequin + visible Debug Hitboxes (block hand volume, dig reach, ball trajectory) — VRM models come after physics feel is locked
-
-## Core Design Pillar — Grounded Difficulty & Rare Element Impact
-
-- **Advanced tactics are physically hard to earn:** Running a 1st-Tempo Quick, Pipe, Jump Topspin Serve, or tight Read Block is not a free button — it requires an In-system pass, low Error Cone (`def`), fast arrival (`speed`), and tight timing (`wit`). Early/street matches naturally look raw (high 3rd-tempo balls, late blocks); elite squads earn advanced tactics through real stats & team chemistry.
-- **Element skills stay rare & high-impact:** Because 95% of the match is grounded, demanding real volleyball physics, Element skills do not need extra gimmick systems — when triggered, they briefly bend a real physical constraint (extreme Magnus spin/drop, block-breaking impulse, zero-delay read/dash) and immediately feel mythic on court.
+- **Title:** **KILL LINE**
+- **Platform:** Desktop PC (Windows / Linux / macOS) — Godot 4.7.2 (.NET) + .NET 10 LTS
+- **Language & Architecture:** Pure C# `Spiker.Core` (zero Godot dependencies) + modular `Spiker.Godot` (`MatchController`, `MatchHud`, `MatchDebugVisuals`, `MatchCameraController`, `PlayerAgent`, `VolleyballBody`, `CourtBuilder`)
+- **Physics & RNG:** Godot 3D Physics (Jolt) + **Physical Aim & Error Cone** + **Real Aerodynamics** (Topspin Magnus dip + Float Serve lateral wobble)
+- **4v4 Roster & Rotation:** 3 Core Roles (`S`, `MB`, `WS`) + 1 Flex (`Balanced` / `TwinTowers` / `TwinSetter`) with opposite-pair seeding and FIVB 2-Front / 2-Back Side-out rotation + legal Back-Row Pipe (Broad Jump behind 3m line)
+- **Emergent Techniques vs. Rare Elements:** Normal techniques (Quick, Pipe, Jump Serve, Tip, Tool) are emergent behaviors scaled by `PlayerHabits` (`0..1`) and recognized post-facto by `PlayRecognizer`. Explicit "Skills" are reserved strictly for rare, life-force-costing Element abilities (Phase 2).
 
 ## Stat → Physics Mapping (Single Layer: 5 Body Stats + 2 Match Bars)
 
 | Body Stat (25–99) | Physical Property |
 | --- | --- |
-| `Strength` | Spike/Serve launch speed (m/s), jump power, block stiffness (gated by `Flexibility` for full swing & jump load depth) |
-| `Agility` | Max run speed (m/s), acceleration (m/s²), dive speed & touch control |
+| `Strength` | Spike/Serve speed (m/s), jump power, block stiffness (gated by `Flexibility` for swing & jump load depth) |
+| `Agility` | Max run speed (m/s), kinematic acceleration/braking (m/s²), dive recovery speed |
 | `Endurance` | Max Stamina pool, sustained pace, block hold |
-| `Flexibility` | Unlocks full `Strength` swing/jump depth + narrows **Error Cone** (degrees) + extends Dive Reach |
-| `Wit` | Reaction delay (ms) to read setter/ball trajectory + smart aim gap selection |
+| `Flexibility` | Unlocks full `Strength` swing/jump depth + narrows **Error Cone** + extends Dive Reach |
+| `Wit` | Reaction delay (ms), blocker gap selection (`Cross/Line/Tip`), OUT-ball leave judgment |
 
-**Match Bars (2 per player, no separate HP bar):**
-- **`Stamina`** (0–100%): drains per sprint/jump/hit; below 40% reduces speed/jump and widens Error Cone.
-- **`Morale`** (0–100%): subtle focus/explosiveness swing and drives Zone / rare Element triggers.
+## Phase 1 Completion Status
 
-## Milestones
-
-- **M1 (Current):** Project scaffold (`Spiker.Core` + `Spiker.Core.Tests` + `Spiker.Godot`) + 4v4 Court + Net + Antennas + Ball physics + Analytical Trajectory & Error Cone + Debug visualizers
-- **M2:** 4v4 Capsule players moving to predicted ball intercept, jumping by `jump`, executing physical Serve → Receive → Set → Spike
-- **M3:** Real 3D Block hand hitbox + Read/Commit AI + Dig collision (Stuff / One-touch / Block-out / Kill emerging naturally)
-- **M4:** Full Rally Loop + Scoring + Minimal Tactical Role Orders HUD + Slow-mo / Debug toggle
+- **M1–M4:** Core 4v4 court, Jolt ball, 5 Body Stats, 3D Block Hand Hitbox, 2-Front/2-Back Rotation, VoiceBox HUD — **DONE**
+- **P1.1:** Modular split (`MatchController` / `MatchHud` / `MatchDebugVisuals`) + 4-mode `MatchCameraController` (`Broadcast`, `BehindTeamA`, `NetSide`, `FreeOrbit`) — **DONE**
+- **P1.2:** FIVB `RallyTouchTracker` (3-touch / 4-hits / double-contact / block exemption), Overpass, Emergency Free Ball, Antenna Out — **DONE**
+- **P1.3:** Real Aerodynamics (`Topspin` Magnus drop + `Float` lateral wobble) synced with analytical `SolvePassingThroughNet` — **DONE**
+- **P1.4:** `PlayerHabits` (`0..1`), `Commit` fake-out penalty, reaction-gated block jump, `Wit`-based blocker gap aiming — **DONE**
+- **P1.5:** Emergent `PlayRecognizer` + live `MatchBoxScore` (`K / B / A / D / E`) on HUD — **DONE**
