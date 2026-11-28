@@ -8,12 +8,10 @@ using Spiker.Core.Players;
 namespace Spiker.Godot;
 
 /// <summary>
-/// M4 complete Phase 1 Match Physics POC:
-/// - Full set scoring (MatchState, default 15 pts win-by-2) + live Stamina &amp; Morale bars
-/// - Real 3D Serve -> Receive -> Set -> Spike + 3D Block Hand Hitboxes + Block Coverage
-/// - VoiceBox-styled clickable Tactical Role Orders HUD for Team A (Serve / Spike Aim / MB Block / Speed / Debug)
+/// Clean match orchestration controller connecting Spiker.Core rules/AI to Godot 3D physics,
+/// delegating camera to MatchCameraController, visuals to MatchDebugVisuals, and UI to MatchHud.
 /// </summary>
-public partial class MatchPocController : Node3D
+public partial class MatchController : Node3D
 {
     private enum MatchupPreset { MedVsMed, HighVsHigh, MedVsHigh }
     private enum RallyPhase { Ready, IncomingBall, Setting, Attacking, PointOver, MatchOver }
@@ -26,17 +24,9 @@ public partial class MatchPocController : Node3D
 
     private CourtBuilder _courtBuilder = null!;
     private VolleyballBody _ball = null!;
-    private MeshInstance3D _trajectoryLine = null!;
-    private MeshInstance3D _intendedLine = null!;
-    private MeshInstance3D _errorDeltaLine = null!;
-    private MeshInstance3D _landingMarker = null!;
-    private MeshInstance3D _intendedMarker = null!;
-    private Label _hudLabel = null!;
-    private Button _serveOrderBtn = null!;
-    private Button _spikeOrderBtn = null!;
-    private Button _blockOrderBtn = null!;
-    private Button _speedBtn = null!;
-    private Button _rematchBtn = null!;
+    private MatchCameraController _cameraCtrl = null!;
+    private MatchDebugVisuals _debugVisuals = null!;
+    private MatchHud _hud = null!;
     private Node3D _agentsRoot = null!;
 
     private TeamDef _teamA = null!;
@@ -62,7 +52,6 @@ public partial class MatchPocController : Node3D
     private AttackTempo _plannedTempo = AttackTempo.ThirdHigh;
     private float _touchCooldown;
     private float _autoNextTimer;
-    private bool _showTrajectory = true;
     private bool _showHitboxes = true;
     private int _speedIndex;
     private static readonly float[] SpeedSteps = { 1.0f, 0.5f, 0.25f };
@@ -81,9 +70,33 @@ public partial class MatchPocController : Node3D
         _agentsRoot = new Node3D { Name = "Players" };
         AddChild(_agentsRoot);
 
-        BuildDebugVisuals();
-        BuildVoiceBoxHud();
+        _cameraCtrl = new MatchCameraController { Name = "MatchCameraController" };
+        AddChild(_cameraCtrl);
+        _cameraCtrl.Initialize(GetNode<Camera3D>("../Camera3D"), _spec);
+
+        _debugVisuals = new MatchDebugVisuals { Name = "MatchDebugVisuals" };
+        AddChild(_debugVisuals);
+        _debugVisuals.Initialize(_spec);
+
+        _hud = new MatchHud();
+        AddChild(_hud);
+        WireHudEvents();
+
         LoadMatchup(_preset);
+    }
+
+    private void WireHudEvents()
+    {
+        _hud.ServeRequested += () => { if (_phase == RallyPhase.MatchOver) LoadMatchup(_preset); else StartServe(); };
+        _hud.BlockDrillRequested += StartBlockDrill;
+        _hud.ServeOrderCycled += CycleServeOrder;
+        _hud.SpikeOrderCycled += CycleSpikeOrder;
+        _hud.BlockOrderCycled += CycleBlockOrder;
+        _hud.SpeedCycled += CycleSpeed;
+        _hud.CameraCycled += CycleCamera;
+        _hud.HitboxToggled += ToggleHitboxes;
+        _hud.ArcToggled += ToggleTrajectory;
+        _hud.RematchRequested += () => LoadMatchup(_preset);
     }
 
     public override void _UnhandledInput(InputEvent @event)
@@ -109,6 +122,7 @@ public partial class MatchPocController : Node3D
             case Key.H: ToggleHitboxes(); break;
             case Key.T: ToggleTrajectory(); break;
             case Key.S: CycleSpeed(); break;
+            case Key.V: CycleCamera(); break;
         }
     }
 
@@ -128,7 +142,7 @@ public partial class MatchPocController : Node3D
         };
 
         _match = new MatchState(_teamA, _teamB, CourtSide.TeamA, _rules, _staminaTuning);
-        _rematchBtn.Visible = false;
+        _hud.SetRematchVisible(false);
 
         SpawnTeams();
         ResetForServe();
@@ -170,7 +184,6 @@ public partial class MatchPocController : Node3D
         ResetTeamPositions(_teamA, _agentsA);
         ResetTeamPositions(_teamB, _agentsB);
 
-        // Place the serving player physically behind the endline holding the ball
         var servingSide = _match.ServingSide;
         var (_, servingAgents) = GetSide(servingSide);
         int serverIdx = _match.CurrentServerIndex(servingSide);
@@ -179,14 +192,10 @@ public partial class MatchPocController : Node3D
 
         var ballHoldPos = new Vector3(serveSpot.X, 1.35f, serveSpot.Z - (int)servingSide * 0.25f);
         _ball.ParkAt(ballHoldPos);
-        _landingMarker.Visible = false;
-        _intendedMarker.Visible = false;
-        _trajectoryLine.Mesh = null;
-        _intendedLine.Mesh = null;
-        _errorDeltaLine.Mesh = null;
+        _debugVisuals.Clear();
 
         _statusLine = $"SET TO {_rules.PointsToWin} (WIN BY {_rules.MinLead}) — {_match.ServingSide} to serve";
-        _detailLine = "Cyan = Intended Aim | Red = Actual Path | Yellow = Aim Error";
+        _detailLine = "Cyan = Intended Aim | Red = Actual Path | Yellow = Aim Error | [V] Camera";
         UpdateHud();
     }
 
@@ -217,7 +226,6 @@ public partial class MatchPocController : Node3D
         int serverIdx = _match.CurrentServerIndex(servingSide);
         var serverAgent = servingAgents[serverIdx];
 
-        // Stand server strictly behind the endline and launch ball directly from their contact hand
         var serveSpot = Formations.ServeSpot(servingSide, _spec);
         serverAgent.TeleportTo(serveSpot.ToGodot());
         serverAgent.OnHitBall();
@@ -236,13 +244,12 @@ public partial class MatchPocController : Node3D
         _ball.Launch(from.ToGodot(), shot.ActualVelocity.ToGodot(), trailColor: Colors.White);
         _touchCooldown = 0.25f;
 
-        // Server immediately sprints onto the court into their defensive Base slot after serving!
         TransitionSideToBase(servingSide);
 
         _lastTouchSide = servingSide;
         _activeSide = Opposite(servingSide);
         _phase = RallyPhase.IncomingBall;
-        float aimErr = DrawShotComparison(from, shot, targetY: _spec.BallRadius);
+        float aimErr = _debugVisuals.DrawShotComparison(from, shot, targetY: _spec.BallRadius);
         AssignReceiver(from, shot.ActualVelocity);
 
         _statusLine = $"{servingTeam.Name}: {liveDef.Name} SERVES [{orders.Serve}] ({shot.ActualVelocity.Length():F1} m/s | Aim Error: {aimErr:F2}m)";
@@ -280,7 +287,7 @@ public partial class MatchPocController : Node3D
     private void AssignReceiver(Vec3 startPos, Vec3 startVel, bool drawSimpleArc = false)
     {
         if (drawSimpleArc)
-            DrawActualOnly(startPos, startVel);
+            _debugVisuals.DrawActualOnly(startPos, startVel);
 
         var pred = BallTrajectory.PredictLanding(startPos, startVel, targetY: 1.05f, gravity: _spec.Gravity);
         if (!pred.HasValue) return;
@@ -291,7 +298,6 @@ public partial class MatchPocController : Node3D
         var recoveries = agents.Select(a => a.RecoveryRemainingSec).ToList();
         int candidateIdx = RallyBrain.PickReceiver(team, positions, landPos, recoveryRemainingSec: recoveries);
 
-        // If the ball came from the opponent and is clearly predicted OUT, let it drop (Wit-based judgment!)
         if (_lastTouchSide != _activeSide)
         {
             var floorPred = BallTrajectory.PredictLanding(startPos, startVel, targetY: _spec.BallRadius, gravity: _spec.Gravity);
@@ -347,7 +353,7 @@ public partial class MatchPocController : Node3D
 
         AssignDefendingBlocks(Opposite(_activeSide), atkSpot, isCommitPhase: true);
 
-        float aimErr = DrawShotComparison(ballPos.ToCore(), shot, targetY: 2.0f);
+        float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: 2.0f);
 
         _phase = RallyPhase.Setting;
         _statusLine = $"{team.Name}: {receiver.Def.Name} PASS ({(inSystem ? "IN-SYSTEM" : "OUT-OF-SYSTEM")} | Err {aimErr:F2}m)";
@@ -389,7 +395,7 @@ public partial class MatchPocController : Node3D
 
         AssignDefendingBlocks(Opposite(_activeSide), intercept, isCommitPhase: false);
 
-        float aimErr = DrawShotComparison(ballPos.ToCore(), shot, targetY: contactTarget.Y - 0.1f);
+        float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: contactTarget.Y - 0.1f);
 
         _phase = RallyPhase.Attacking;
         _statusLine = $"{team.Name}: {setter.Def.Name} SETS {_plannedTempo} → {attacker.Def.Name} (Err {aimErr:F2}m)";
@@ -448,14 +454,13 @@ public partial class MatchPocController : Node3D
             _touchCooldown = 0.20f;
 
             string hitTag = _plannedTempo == AttackTempo.BackRowPipe ? "PIPE SPIKE!" : "SPIKE!";
-            SpawnImpactEffect(ballPos, hitTag, new Color(1.0f, 0.28f, 0.20f));
+            _debugVisuals.SpawnImpactEffect(ballPos, hitTag, new Color(1.0f, 0.28f, 0.20f));
 
-            // Attacking team fans back out to 4-corner defensive Base while the ball crosses the net
             TransitionSideToBase(_activeSide);
 
             _activeSide = Opposite(_activeSide);
             _phase = RallyPhase.IncomingBall;
-            float aimErr = DrawShotComparison(ballPos.ToCore(), shot, targetY: _spec.BallRadius);
+            float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: _spec.BallRadius);
             AssignReceiver(ballPos.ToCore(), shot.ActualVelocity);
 
             _statusLine = $"{team.Name}: {attacker.Def.Name} {hitTag} [{orders.SpikeAim}] ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
@@ -480,7 +485,6 @@ public partial class MatchPocController : Node3D
         ResetTeamPositions(_teamB, _agentsB);
         _assignedBlockers.Clear();
 
-        // Pick Team A's primary WingSpiker dynamically by Role
         int wsIdx = _teamA.Roster.ToList().FindIndex(p => p.Role == Role.WingSpiker);
         if (wsIdx < 0) wsIdx = 0;
 
@@ -493,7 +497,6 @@ public partial class MatchPocController : Node3D
         var attacker = _agentsA[wsIdx];
         attacker.TeleportTo(atkSpot.ToGodot());
 
-        // Position Team B's blockers right at the net facing the attacker for an immediate 3D block clash
         var defPositions = _agentsB.Select(a => a.GlobalPosition.ToCore()).ToList();
         var plan = BlockBrain.PlanBlocks(_teamB, defPositions, atkSpot, _spec, BlockOrder.Read, isCommitPhase: false, _blockTuning);
         foreach (var b in plan)
@@ -502,20 +505,17 @@ public partial class MatchPocController : Node3D
             _agentsB[b.PlayerIndex].TeleportTo(b.TargetSpot.ToGodot());
         }
 
-        // Launch a clean set directly into the attacker's jump contact window
         var setFrom = Formations.SetterTargetZone(CourtSide.TeamA, _spec) with { Y = 2.2f };
         var contactTarget = new Vec3(atkSpot.X, attacker.Profile.MaxReachHeight - _spec.BallRadius, atkSpot.Z);
         var (setVel, _) = BallTrajectory.SolveForApexHeight(setFrom, contactTarget, contactTarget.Y + 1.15f, _spec.Gravity);
 
         _ball.Launch(setFrom.ToGodot(), setVel.ToGodot(), trailColor: Colors.White);
-        DrawActualOnly(setFrom, setVel);
-        _landingMarker.GlobalPosition = new Vector3(contactTarget.X, 0.02f, contactTarget.Z);
-        _landingMarker.Visible = _showTrajectory;
+        _debugVisuals.DrawActualOnly(setFrom, setVel);
 
         _touchCooldown = 0.15f;
         _phase = RallyPhase.Attacking;
         _statusLine = "BLOCK DRILL — Live Set vs Double Block at the Net!";
-        _detailLine = "Press [S] for Slow-Mo (0.5x / 0.25x) to inspect the 3D hand hitbox collision!";
+        _detailLine = "Press [V] for Net Side camera & [S] for Slow-Mo to inspect 3D block collisions!";
         UpdateHud();
     }
 
@@ -523,7 +523,6 @@ public partial class MatchPocController : Node3D
     {
         if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
 
-        // Blocker is now the last touch (crucial for FIVB Block-Out / Tool scoring!)
         _lastTouchSide = blocker.Side;
 
         Vector3 localHit = blocker.BlockHandsBody.ToLocal(worldPos);
@@ -549,7 +548,7 @@ public partial class MatchPocController : Node3D
             BlockContactKind.SoftTouch => "ONE TOUCH!",
             _ => "BLOCK OUT!"
         };
-        SpawnImpactEffect(worldPos, callout, fxColor);
+        _debugVisuals.SpawnImpactEffect(worldPos, callout, fxColor);
 
         var vel = _ball.LinearVelocity;
         _activeSide = vel.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB;
@@ -559,42 +558,6 @@ public partial class MatchPocController : Node3D
         AssignReceiver(worldPos.ToCore(), vel.ToCore(), drawSimpleArc: true);
         _statusLine = $"BLOCK {kind.ToString().ToUpper()} by {blocker.Def.Name} ({blocker.Side})!";
         UpdateHud();
-    }
-
-    private void SpawnImpactEffect(Vector3 worldPos, string text, Color color)
-    {
-        var fxRoot = new Node3D { GlobalPosition = worldPos };
-        AddChild(fxRoot);
-
-        var ring = new MeshInstance3D
-        {
-            Mesh = new TorusMesh { InnerRadius = 0.22f, OuterRadius = 0.30f },
-            MaterialOverride = new StandardMaterial3D
-            {
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = color,
-                EmissionEnabled = true,
-                Emission = color
-            }
-        };
-        fxRoot.AddChild(ring);
-
-        var lbl = new Label3D
-        {
-            Text = text,
-            Position = new Vector3(0f, 0.45f, 0f),
-            Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
-            FontSize = 56,
-            OutlineSize = 10,
-            Modulate = color
-        };
-        fxRoot.AddChild(lbl);
-
-        var tween = CreateTween().SetParallel(true);
-        tween.TweenProperty(ring, "scale", new Vector3(2.8f, 2.8f, 2.8f), 0.35f);
-        tween.TweenProperty(lbl, "position:y", 1.25f, 0.95f);
-        tween.TweenProperty(lbl, "modulate:a", 0f, 0.95f);
-        tween.Chain().TweenCallback(Callable.From(() => fxRoot.QueueFree()));
     }
 
     private void OnFloorHit(Vector3 pos, bool isIn, CourtSide landedSide)
@@ -610,7 +573,7 @@ public partial class MatchPocController : Node3D
         if (_match.Winner.HasValue)
         {
             _phase = RallyPhase.MatchOver;
-            _rematchBtn.Visible = true;
+            _hud.SetRematchVisible(true);
             _statusLine = $"SET OVER — {_match.Winner.Value} WINS {_match.ScoreA}–{_match.ScoreB}!";
             _detailLine = "Click [REMATCH] or press [Space] to play again.";
             UpdateHud();
@@ -630,9 +593,8 @@ public partial class MatchPocController : Node3D
     {
         if (_phase == RallyPhase.Ready || _phase == RallyPhase.PointOver || _phase == RallyPhase.MatchOver) return;
         _courtBuilder.TriggerNetShake(0.16f);
-        SpawnImpactEffect(pos, "NET!", Colors.White);
+        _debugVisuals.SpawnImpactEffect(pos, "NET!", Colors.White);
         _detailLine = $"Ball clipped the NET at y={pos.Y:F2}m!";
-        // Defer 1 tick so Jolt finishes applying the rebound velocity before we re-assign the nearest defender
         CallDeferred(nameof(ReassignAfterNetClip));
         UpdateHud();
     }
@@ -643,7 +605,6 @@ public partial class MatchPocController : Node3D
         var pos = _ball.GlobalPosition;
         var vel = _ball.LinearVelocity;
 
-        // Re-target whichever side the deflected ball is actually falling onto
         CourtSide targetSide = MathF.Abs(vel.Z) > 0.25f
             ? (vel.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB)
             : _spec.SideOf(pos.ToCore());
@@ -668,22 +629,19 @@ public partial class MatchPocController : Node3D
 
     private void CycleServeOrder()
     {
-        var next = (ServeOrder)(((int)_ordersA.Serve + 1) % 3);
-        _ordersA = _ordersA with { Serve = next };
+        _ordersA = _ordersA with { Serve = (ServeOrder)(((int)_ordersA.Serve + 1) % 3) };
         UpdateHud();
     }
 
     private void CycleSpikeOrder()
     {
-        var next = (SpikeAimOrder)(((int)_ordersA.SpikeAim + 1) % 4);
-        _ordersA = _ordersA with { SpikeAim = next };
+        _ordersA = _ordersA with { SpikeAim = (SpikeAimOrder)(((int)_ordersA.SpikeAim + 1) % 4) };
         UpdateHud();
     }
 
     private void CycleBlockOrder()
     {
-        var next = (BlockOrder)(((int)_ordersA.MiddleBlock + 1) % 3);
-        _ordersA = _ordersA with { MiddleBlock = next };
+        _ordersA = _ordersA with { MiddleBlock = (BlockOrder)(((int)_ordersA.MiddleBlock + 1) % 3) };
         UpdateHud();
     }
 
@@ -691,6 +649,12 @@ public partial class MatchPocController : Node3D
     {
         _speedIndex = (_speedIndex + 1) % SpeedSteps.Length;
         Engine.TimeScale = SpeedSteps[_speedIndex];
+        UpdateHud();
+    }
+
+    private void CycleCamera()
+    {
+        _cameraCtrl.CycleMode();
         UpdateHud();
     }
 
@@ -704,267 +668,14 @@ public partial class MatchPocController : Node3D
 
     private void ToggleTrajectory()
     {
-        _showTrajectory = !_showTrajectory;
-        _trajectoryLine.Visible = _showTrajectory;
-        _intendedLine.Visible = _showTrajectory;
-        _errorDeltaLine.Visible = _showTrajectory;
-        _landingMarker.Visible = _showTrajectory && _phase != RallyPhase.Ready;
-        _intendedMarker.Visible = _showTrajectory && _phase != RallyPhase.Ready;
+        _debugVisuals.ToggleArcs();
         UpdateHud();
     }
 
-    private void BuildDebugVisuals()
-    {
-        // Actual ball path (crisp red)
-        _trajectoryLine = new MeshInstance3D
-        {
-            Name = "TrajectoryLine",
-            MaterialOverride = new StandardMaterial3D
-            {
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = new Color(1.0f, 0.28f, 0.18f)
-            }
-        };
-        AddChild(_trajectoryLine);
-
-        // Intended aim path (faint cyan)
-        _intendedLine = new MeshInstance3D
-        {
-            Name = "IntendedLine",
-            MaterialOverride = new StandardMaterial3D
-            {
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = new Color(0.35f, 0.85f, 1.0f, 0.45f),
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
-            }
-        };
-        AddChild(_intendedLine);
-
-        // Floor error connector from Intended -> Actual (bright yellow)
-        _errorDeltaLine = new MeshInstance3D
-        {
-            Name = "ErrorDeltaLine",
-            MaterialOverride = new StandardMaterial3D
-            {
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = new Color(1.0f, 0.90f, 0.15f)
-            }
-        };
-        AddChild(_errorDeltaLine);
-
-        // Actual landing ring (red)
-        _landingMarker = new MeshInstance3D
-        {
-            Name = "LandingMarker",
-            Mesh = new CylinderMesh { TopRadius = 0.26f, BottomRadius = 0.26f, Height = 0.02f },
-            MaterialOverride = new StandardMaterial3D
-            {
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = new Color(1.0f, 0.25f, 0.18f, 0.85f),
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
-            },
-            Visible = false
-        };
-        AddChild(_landingMarker);
-
-        // Intended aim ring (faint cyan)
-        _intendedMarker = new MeshInstance3D
-        {
-            Name = "IntendedMarker",
-            Mesh = new CylinderMesh { TopRadius = 0.32f, BottomRadius = 0.32f, Height = 0.015f },
-            MaterialOverride = new StandardMaterial3D
-            {
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = new Color(0.35f, 0.85f, 1.0f, 0.55f),
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
-            },
-            Visible = false
-        };
-        AddChild(_intendedMarker);
-    }
-
-    private float DrawShotComparison(Vec3 from, ShotResult shot, float targetY)
-    {
-        _trajectoryLine.Mesh = BuildArcMesh(from, shot.ActualVelocity);
-        _intendedLine.Mesh = BuildArcMesh(from, shot.IdealVelocity);
-        _trajectoryLine.Visible = _showTrajectory;
-        _intendedLine.Visible = _showTrajectory;
-
-        var intendedPred = BallTrajectory.PredictLanding(from, shot.IdealVelocity, targetY, _spec.Gravity);
-        var actualPred = BallTrajectory.PredictLanding(from, shot.ActualVelocity, targetY, _spec.Gravity);
-
-        Vec3 intendedSpot = intendedPred?.Position ?? shot.AimPoint;
-        Vec3 actualSpot = actualPred?.Position ?? shot.AimPoint;
-
-        _intendedMarker.GlobalPosition = new Vector3(intendedSpot.X, 0.018f, intendedSpot.Z);
-        _landingMarker.GlobalPosition = new Vector3(actualSpot.X, 0.024f, actualSpot.Z);
-        _intendedMarker.Visible = _showTrajectory;
-        _landingMarker.Visible = _showTrajectory;
-
-        // Draw yellow connector line on floor from Intended -> Actual
-        var errMesh = new ImmediateMesh();
-        errMesh.SurfaceBegin(Mesh.PrimitiveType.Lines);
-        errMesh.SurfaceAddVertex(new Vector3(intendedSpot.X, 0.04f, intendedSpot.Z));
-        errMesh.SurfaceAddVertex(new Vector3(actualSpot.X, 0.04f, actualSpot.Z));
-        errMesh.SurfaceEnd();
-        _errorDeltaLine.Mesh = errMesh;
-        _errorDeltaLine.Visible = _showTrajectory;
-
-        float dx = actualSpot.X - intendedSpot.X;
-        float dz = actualSpot.Z - intendedSpot.Z;
-        return MathF.Sqrt(dx * dx + dz * dz);
-    }
-
-    private void DrawActualOnly(Vec3 from, Vec3 actualVel)
-    {
-        _trajectoryLine.Mesh = BuildArcMesh(from, actualVel);
-        _intendedLine.Mesh = null;
-        _errorDeltaLine.Mesh = null;
-        _intendedMarker.Visible = false;
-        _trajectoryLine.Visible = _showTrajectory;
-
-        var pred = BallTrajectory.PredictLanding(from, actualVel, _spec.BallRadius, _spec.Gravity);
-        if (pred.HasValue)
-        {
-            _landingMarker.GlobalPosition = new Vector3(pred.Value.Position.X, 0.024f, pred.Value.Position.Z);
-            _landingMarker.Visible = _showTrajectory;
-        }
-    }
-
-    private ImmediateMesh BuildArcMesh(Vec3 from, Vec3 vel)
-    {
-        var mesh = new ImmediateMesh();
-        mesh.SurfaceBegin(Mesh.PrimitiveType.LineStrip);
-        for (int i = 0; i <= 45; i++)
-        {
-            var p = BallTrajectory.PredictPosition(from, vel, i * 0.04f, _spec.Gravity);
-            if (p.Y < 0f && i > 0) break;
-            mesh.SurfaceAddVertex(p.ToGodot());
-        }
-        mesh.SurfaceEnd();
-        return mesh;
-    }
-
-    private void BuildVoiceBoxHud()
-    {
-        var canvas = new CanvasLayer { Name = "HudLayer" };
-
-        // Top-left VoiceBox scoreboard + status
-        var topPanel = MakeVoiceBoxPanel(new Vector2(16, 16), 760);
-        _hudLabel = new Label();
-        _hudLabel.AddThemeColorOverride("font_color", Colors.White);
-        topPanel.AddChild(_hudLabel);
-        canvas.AddChild(topPanel);
-
-        // Bottom-left VoiceBox Tactical Role Orders Bar (clickable!)
-        var barPanel = MakeVoiceBoxPanel(new Vector2(16, 646), 0);
-        var hbox = new HBoxContainer();
-        hbox.AddThemeConstantOverride("separation", 8);
-
-        var serveNowBtn = MakeVoiceBoxButton("SERVE [Space]", accent: true);
-        serveNowBtn.Pressed += () => { if (_phase == RallyPhase.MatchOver) LoadMatchup(_preset); else StartServe(); };
-        hbox.AddChild(serveNowBtn);
-
-        var blockDrillBtn = MakeVoiceBoxButton("BLOCK DRILL [4]");
-        blockDrillBtn.Pressed += StartBlockDrill;
-        hbox.AddChild(blockDrillBtn);
-
-        _serveOrderBtn = MakeVoiceBoxButton("Serve: Auto");
-        _serveOrderBtn.Pressed += CycleServeOrder;
-        hbox.AddChild(_serveOrderBtn);
-
-        _spikeOrderBtn = MakeVoiceBoxButton("Spike: Auto");
-        _spikeOrderBtn.Pressed += CycleSpikeOrder;
-        hbox.AddChild(_spikeOrderBtn);
-
-        _blockOrderBtn = MakeVoiceBoxButton("MB Block: Read");
-        _blockOrderBtn.Pressed += CycleBlockOrder;
-        hbox.AddChild(_blockOrderBtn);
-
-        _speedBtn = MakeVoiceBoxButton("Speed: 1.0x");
-        _speedBtn.Pressed += CycleSpeed;
-        hbox.AddChild(_speedBtn);
-
-        var hitboxBtn = MakeVoiceBoxButton("Hitbox [H]");
-        hitboxBtn.Pressed += ToggleHitboxes;
-        hbox.AddChild(hitboxBtn);
-
-        var arcBtn = MakeVoiceBoxButton("Arc [T]");
-        arcBtn.Pressed += ToggleTrajectory;
-        hbox.AddChild(arcBtn);
-
-        _rematchBtn = MakeVoiceBoxButton("REMATCH", accent: true);
-        _rematchBtn.Visible = false;
-        _rematchBtn.Pressed += () => LoadMatchup(_preset);
-        hbox.AddChild(_rematchBtn);
-
-        barPanel.AddChild(hbox);
-        canvas.AddChild(barPanel);
-        AddChild(canvas);
-    }
-
-    private static PanelContainer MakeVoiceBoxPanel(Vector2 pos, float minWidth)
-    {
-        var panel = new PanelContainer
-        {
-            Position = pos,
-            CustomMinimumSize = new Vector2(minWidth, 0)
-        };
-        panel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
-        {
-            BgColor = new Color(0.05f, 0.05f, 0.06f, 0.92f),
-            BorderColor = Colors.White,
-            BorderWidthBottom = 2,
-            BorderWidthTop = 2,
-            BorderWidthLeft = 2,
-            BorderWidthRight = 2,
-            ContentMarginLeft = 12,
-            ContentMarginRight = 12,
-            ContentMarginTop = 8,
-            ContentMarginBottom = 8
-        });
-        return panel;
-    }
-
-    private static Button MakeVoiceBoxButton(string text, bool accent = false)
-    {
-        var btn = new Button { Text = text, FocusMode = Control.FocusModeEnum.None };
-        var bg = accent ? new Color(0.86f, 0.16f, 0.14f) : new Color(0.10f, 0.10f, 0.12f);
-        var hover = accent ? new Color(0.95f, 0.24f, 0.20f) : new Color(0.20f, 0.20f, 0.24f);
-
-        btn.AddThemeStyleboxOverride("normal", MakeBtnBox(bg, Colors.White));
-        btn.AddThemeStyleboxOverride("hover", MakeBtnBox(hover, Colors.White));
-        btn.AddThemeStyleboxOverride("pressed", MakeBtnBox(Colors.White, Colors.Black));
-        btn.AddThemeColorOverride("font_color", Colors.White);
-        btn.AddThemeColorOverride("font_pressed_color", Colors.Black);
-        return btn;
-    }
-
-    private static StyleBoxFlat MakeBtnBox(Color bg, Color border) => new()
-    {
-        BgColor = bg,
-        BorderColor = border,
-        BorderWidthBottom = 2,
-        BorderWidthTop = 2,
-        BorderWidthLeft = 2,
-        BorderWidthRight = 2,
-        ContentMarginLeft = 10,
-        ContentMarginRight = 10,
-        ContentMarginTop = 6,
-        ContentMarginBottom = 6
-    };
-
     private void UpdateHud()
     {
-        _serveOrderBtn.Text = $"Serve: {_ordersA.Serve}";
-        _spikeOrderBtn.Text = $"Spike: {_ordersA.SpikeAim}";
-        _blockOrderBtn.Text = $"MB Block: {_ordersA.MiddleBlock}";
-        _speedBtn.Text = $"Speed: {SpeedSteps[_speedIndex]:0.##}x";
-
-        _hudLabel.Text =
-            $"KILL LINE — PHASE 1 COMPLETE   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({_teamAComp})\n" +
-            $"{_teamA.Name} (ROT {_match.RotationA + 1}/4)   {_match.ScoreA}  —  {_match.ScoreB}   {_teamB.Name} (ROT {_match.RotationB + 1}/4)\n" +
-            $"{_statusLine}\n" +
-            $"{_detailLine}";
+        _hud.Refresh(
+            _teamA, _teamB, _match, _teamAComp, _ordersA,
+            SpeedSteps[_speedIndex], _cameraCtrl.Mode, _statusLine, _detailLine);
     }
 }

@@ -2,7 +2,7 @@
 
 [ext_resource type="Script" path="res://scripts/CourtBuilder.cs" id="1_court"]
 [ext_resource type="Script" path="res://scripts/VolleyballBody.cs" id="2_ball"]
-[ext_resource type="Script" path="res://scripts/MatchPocController.cs" id="3_ctrl"]
+[ext_resource type="Script" path="res://scripts/MatchController.cs" id="3_ctrl"]
 
 [sub_resource type="ProceduralSkyMaterial" id="SkyMat_1"]
 sky_top_color = Color(0.22, 0.36, 0.56, 1)
@@ -37,5 +37,5 @@ script = ExtResource("1_court")
 [node name="VolleyballBody" type="RigidBody3D" parent="."]
 script = ExtResource("2_ball")
 
-[node name="MatchPocController" type="Node3D" parent="."]
+[node name="MatchController" type="Node3D" parent="."]
 script = ExtResource("3_ctrl")

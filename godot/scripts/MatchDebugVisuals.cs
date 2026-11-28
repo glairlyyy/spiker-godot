@@ -1,0 +1,218 @@
+using Godot;
+using Spiker.Core.Ball;
+using Spiker.Core.Court;
+using Spiker.Core.Match;
+using Spiker.Core.Math;
+
+namespace Spiker.Godot;
+
+/// <summary>
+/// Owns all 3D match debug overlays and impact VFX:
+/// Intended Aim (cyan) vs Actual Path (red) + floor Error Delta (yellow) + expanding impact rings &amp; 3D callouts.
+/// </summary>
+public partial class MatchDebugVisuals : Node3D
+{
+    public bool ArcsVisible { get; private set; } = true;
+
+    private CourtSpec _spec = CourtSpec.Default4v4;
+    private MeshInstance3D _actualLine = null!;
+    private MeshInstance3D _intendedLine = null!;
+    private MeshInstance3D _errorDeltaLine = null!;
+    private MeshInstance3D _actualMarker = null!;
+    private MeshInstance3D _intendedMarker = null!;
+    private bool _hasActiveArc;
+
+    public void Initialize(CourtSpec spec)
+    {
+        _spec = spec;
+        BuildMeshes();
+    }
+
+    private void BuildMeshes()
+    {
+        _actualLine = new MeshInstance3D
+        {
+            Name = "ActualTrajectoryLine",
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(1.0f, 0.28f, 0.18f)
+            }
+        };
+        AddChild(_actualLine);
+
+        _intendedLine = new MeshInstance3D
+        {
+            Name = "IntendedTrajectoryLine",
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.35f, 0.85f, 1.0f, 0.45f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            }
+        };
+        AddChild(_intendedLine);
+
+        _errorDeltaLine = new MeshInstance3D
+        {
+            Name = "ErrorDeltaLine",
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(1.0f, 0.90f, 0.15f)
+            }
+        };
+        AddChild(_errorDeltaLine);
+
+        _actualMarker = new MeshInstance3D
+        {
+            Name = "ActualLandingMarker",
+            Mesh = new CylinderMesh { TopRadius = 0.26f, BottomRadius = 0.26f, Height = 0.02f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(1.0f, 0.25f, 0.18f, 0.85f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        AddChild(_actualMarker);
+
+        _intendedMarker = new MeshInstance3D
+        {
+            Name = "IntendedAimMarker",
+            Mesh = new CylinderMesh { TopRadius = 0.32f, BottomRadius = 0.32f, Height = 0.015f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.35f, 0.85f, 1.0f, 0.55f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        AddChild(_intendedMarker);
+    }
+
+    public bool ToggleArcs()
+    {
+        ArcsVisible = !ArcsVisible;
+        SyncVisibility();
+        return ArcsVisible;
+    }
+
+    public void Clear()
+    {
+        _hasActiveArc = false;
+        _actualLine.Mesh = null;
+        _intendedLine.Mesh = null;
+        _errorDeltaLine.Mesh = null;
+        _actualMarker.Visible = false;
+        _intendedMarker.Visible = false;
+    }
+
+    public float DrawShotComparison(Vec3 from, ShotResult shot, float targetY, float effectiveGravity = -1f)
+    {
+        float g = effectiveGravity > 0f ? effectiveGravity : _spec.Gravity;
+        _hasActiveArc = true;
+        _actualLine.Mesh = BuildArcMesh(from, shot.ActualVelocity, g);
+        _intendedLine.Mesh = BuildArcMesh(from, shot.IdealVelocity, g);
+
+        var intendedPred = BallTrajectory.PredictLanding(from, shot.IdealVelocity, targetY, g);
+        var actualPred = BallTrajectory.PredictLanding(from, shot.ActualVelocity, targetY, g);
+
+        Vec3 intendedSpot = intendedPred?.Position ?? shot.AimPoint;
+        Vec3 actualSpot = actualPred?.Position ?? shot.AimPoint;
+
+        _intendedMarker.GlobalPosition = new Vector3(intendedSpot.X, 0.018f, intendedSpot.Z);
+        _actualMarker.GlobalPosition = new Vector3(actualSpot.X, 0.024f, actualSpot.Z);
+
+        var errMesh = new ImmediateMesh();
+        errMesh.SurfaceBegin(Mesh.PrimitiveType.Lines);
+        errMesh.SurfaceAddVertex(new Vector3(intendedSpot.X, 0.04f, intendedSpot.Z));
+        errMesh.SurfaceAddVertex(new Vector3(actualSpot.X, 0.04f, actualSpot.Z));
+        errMesh.SurfaceEnd();
+        _errorDeltaLine.Mesh = errMesh;
+
+        SyncVisibility();
+
+        float dx = actualSpot.X - intendedSpot.X;
+        float dz = actualSpot.Z - intendedSpot.Z;
+        return MathF.Sqrt(dx * dx + dz * dz);
+    }
+
+    public void DrawActualOnly(Vec3 from, Vec3 actualVel, float effectiveGravity = -1f)
+    {
+        float g = effectiveGravity > 0f ? effectiveGravity : _spec.Gravity;
+        _hasActiveArc = true;
+        _actualLine.Mesh = BuildArcMesh(from, actualVel, g);
+        _intendedLine.Mesh = null;
+        _errorDeltaLine.Mesh = null;
+        _intendedMarker.Visible = false;
+
+        var pred = BallTrajectory.PredictLanding(from, actualVel, _spec.BallRadius, g);
+        if (pred.HasValue)
+            _actualMarker.GlobalPosition = new Vector3(pred.Value.Position.X, 0.024f, pred.Value.Position.Z);
+
+        SyncVisibility();
+    }
+
+    public void SpawnImpactEffect(Vector3 worldPos, string text, Color color)
+    {
+        var fxRoot = new Node3D { GlobalPosition = worldPos };
+        AddChild(fxRoot);
+
+        var ring = new MeshInstance3D
+        {
+            Mesh = new TorusMesh { InnerRadius = 0.22f, OuterRadius = 0.30f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = color,
+                EmissionEnabled = true,
+                Emission = color
+            }
+        };
+        fxRoot.AddChild(ring);
+
+        var lbl = new Label3D
+        {
+            Text = text,
+            Position = new Vector3(0f, 0.45f, 0f),
+            Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            FontSize = 56,
+            OutlineSize = 10,
+            Modulate = color
+        };
+        fxRoot.AddChild(lbl);
+
+        var tween = CreateTween().SetParallel(true);
+        tween.TweenProperty(ring, "scale", new Vector3(2.8f, 2.8f, 2.8f), 0.35f);
+        tween.TweenProperty(lbl, "position:y", 1.25f, 0.95f);
+        tween.TweenProperty(lbl, "modulate:a", 0f, 0.95f);
+        tween.Chain().TweenCallback(Callable.From(() => fxRoot.QueueFree()));
+    }
+
+    private void SyncVisibility()
+    {
+        bool show = ArcsVisible && _hasActiveArc;
+        _actualLine.Visible = show;
+        _intendedLine.Visible = show;
+        _errorDeltaLine.Visible = show;
+        _actualMarker.Visible = show;
+        _intendedMarker.Visible = show && _intendedLine.Mesh != null;
+    }
+
+    private static ImmediateMesh BuildArcMesh(Vec3 from, Vec3 vel, float gravity)
+    {
+        var mesh = new ImmediateMesh();
+        mesh.SurfaceBegin(Mesh.PrimitiveType.LineStrip);
+        for (int i = 0; i <= 45; i++)
+        {
+            var p = BallTrajectory.PredictPosition(from, vel, i * 0.04f, gravity);
+            if (p.Y < 0f && i > 0) break;
+            mesh.SurfaceAddVertex(p.ToGodot());
+        }
+        mesh.SurfaceEnd();
+        return mesh;
+    }
+}
