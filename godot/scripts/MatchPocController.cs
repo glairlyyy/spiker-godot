@@ -405,7 +405,10 @@ public partial class MatchPocController : Node3D
         float horizDist = HorizontalDist(attacker.GlobalPosition, ballPos);
 
         if (attacker.IsGrounded && horizDist < 1.45f && ballPos.Y > 2.15f && ballVel.Y < 2.8f)
-            attacker.TriggerJump(asBlock: false);
+        {
+            float broadJump = _plannedTempo == AttackTempo.BackRowPipe ? 2.4f : 0f;
+            attacker.TriggerJump(asBlock: false, forwardImpulse: broadJump);
+        }
 
         var (_, defAgents) = GetSide(Opposite(_activeSide));
         if (ballPos.Y > 2.15f && ballVel.Y < 2.8f)

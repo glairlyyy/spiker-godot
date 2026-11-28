@@ -355,23 +355,45 @@ public static class RallyBrain
             ? sameSideSign * usableHalfW * 0.92f
             : crossSign * (float)(0.25 + rng.NextDouble() * 0.75) * usableHalfW;
 
-        float minZ = court.AttackLineDistance + court.HalfLength * 0.08f;
+        bool isBackRow = MathF.Abs(contactPos.Z) >= court.AttackLineDistance * 0.72f;
+        float minZ = isBackRow
+            ? court.HalfLength * 0.62f
+            : court.AttackLineDistance + court.HalfLength * 0.08f;
         float maxZ = court.HalfLength * (1f - cfg.SpikeMarginDepthRatio);
         float aimZ = oppSign * (minZ + (float)rng.NextDouble() * MathF.Max(0.5f, maxZ - minZ));
         var aim = new Vec3(aimX, court.BallRadius, aimZ);
 
+        float minNetClearY = court.NetHeight + court.BallRadius * 2.2f;
+
+        Vec3 idealVel;
         if (contactPos.Y < court.NetHeight + court.BallRadius)
         {
-            var (lobVel, _) = BallTrajectory.SolveForApexHeight(contactPos, aim, court.NetHeight + cfg.FloatServeApexOverNet, court.Gravity);
-            var actualLob = BallTrajectory.ApplyErrorCone(lobVel, prof.ErrorConeDeg * cfg.PassErrorConeMult, rng);
-            return new ShotResult(lobVel, actualLob, aim);
+            (idealVel, _) = BallTrajectory.SolveForApexHeight(contactPos, aim, court.NetHeight + cfg.FloatServeApexOverNet, court.Gravity);
+        }
+        else
+        {
+            float dist = Vec3.Distance(contactPos, aim);
+            float desiredSpeed = prof.MaxSpikeSpeed * cfg.SpikeSpeedUsageRatio;
+            float flightTime = System.Math.Clamp(dist / desiredSpeed, cfg.SpikeMinFlightSec, cfg.SpikeMaxFlightSec);
+            idealVel = BallTrajectory.SolveForFlightTime(contactPos, aim, flightTime, court.Gravity);
+
+            // Guarantee the intended trajectory physically clears the net plane (Z = 0)
+            if (MathF.Abs(idealVel.Z) > 1e-4f)
+            {
+                float tNet = -contactPos.Z / idealVel.Z;
+                if (tNet > 0f)
+                {
+                    float yAtNet = contactPos.Y + idealVel.Y * tNet - 0.5f * court.Gravity * tNet * tNet;
+                    if (yAtNet < minNetClearY)
+                    {
+                        // Raise arc so it cleanly clears the top tape at Z = 0 and drops into deep court
+                        float safeApex = MathF.Max(contactPos.Y + 0.18f, minNetClearY + 0.35f);
+                        (idealVel, _) = BallTrajectory.SolveForApexHeight(contactPos, aim, safeApex, court.Gravity);
+                    }
+                }
+            }
         }
 
-        float dist = Vec3.Distance(contactPos, aim);
-        float desiredSpeed = prof.MaxSpikeSpeed * cfg.SpikeSpeedUsageRatio;
-        float flightTime = System.Math.Clamp(dist / desiredSpeed, cfg.SpikeMinFlightSec, cfg.SpikeMaxFlightSec);
-
-        var idealVel = BallTrajectory.SolveForFlightTime(contactPos, aim, flightTime, court.Gravity);
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.SpikeErrorConeMult, rng);
         return new ShotResult(idealVel, actualVel, aim);
     }

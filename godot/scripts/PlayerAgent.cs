@@ -217,12 +217,13 @@ public partial class PlayerAgent : Node3D
         _moveTarget = flatTarget;
     }
 
-    public void TriggerJump(bool asBlock = false)
+    public void TriggerJump(bool asBlock = false, float forwardImpulse = 0f)
     {
         if (!IsGrounded) return;
         LiveState?.DrainStamina(_staminaTuning.JumpCost);
         RefreshProfile();
-        Velocity = new Vector3(Velocity.X, Profile.JumpVelocity(_gravity), Velocity.Z);
+        float zVel = Velocity.Z + -(int)Side * forwardImpulse;
+        Velocity = new Vector3(Velocity.X, Profile.JumpVelocity(_gravity), zVel);
         SetBlockActive(asBlock);
     }
 

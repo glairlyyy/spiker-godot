@@ -94,4 +94,22 @@ public class RotationTests
         int coverIdx = RallyBrain.PickReceiver(team, positions, ballSpot, recoveryRemainingSec: recovery);
         Assert.NotEqual(2, coverIdx);
     }
+
+    [Fact]
+    public void ComputeSpike_BackRowPipeIdealVelocityAlwaysClearsNet()
+    {
+        var court = CourtSpec.Default4v4;
+        var hitter = TeamPresets.CreateHigh(CourtSide.TeamA).Roster[0];
+        var pipeContact = new Vec3(0.4f, 2.85f, -(court.AttackLineDistance + 0.45f));
+        var rng = new Random(99);
+
+        for (int i = 0; i < 30; i++)
+        {
+            var shot = RallyBrain.ComputeSpike(hitter, pipeContact, CourtSide.TeamA, court, rng);
+            float tNet = -pipeContact.Z / shot.IdealVelocity.Z;
+            Assert.True(tNet > 0f);
+            float yAtNet = pipeContact.Y + shot.IdealVelocity.Y * tNet - 0.5f * court.Gravity * tNet * tNet;
+            Assert.True(yAtNet > court.NetHeight + court.BallRadius, $"Pipe ideal trajectory hit net: yAtNet={yAtNet:F2}m <= {court.NetHeight:F2}m");
+        }
+    }
 }
