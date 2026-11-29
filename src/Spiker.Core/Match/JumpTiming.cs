@@ -25,12 +25,68 @@ public readonly record struct JumpTimingDecision(
 public static class JumpTiming
 {
     /// <summary>
-    /// Computes the world-space Y height of the attacker's striking hand at peak jump,
-    /// derived strictly from <see cref="PhysicalProfile.JumpHeight"/> and articulated rig FK.
+    /// Converts horizontal approach velocity into normalized kinetic approach momentum (0..1)
+    /// relative to <see cref="PhysicalProfile.MaxRunSpeed"/>.
+    /// Standard approaches reward net-bound velocity plus diagonal angle; curved/slide approaches
+    /// convert total horizontal speed as long as the athlete is not retreating away from the net.
     /// </summary>
-    public static float ComputeAttackerStrikeApexY(PhysicalProfile attackerProfile, RigConfig? rigConfig = null)
+    public static float ComputeApproachMomentum01(
+        Vec3 horizontalVelocity,
+        CourtSide side,
+        PhysicalProfile profile,
+        bool isCurvedApproach = false)
     {
-        return attackerProfile.JumpHeight
+        float maxSpd = MathF.Max(0.5f, profile.MaxRunSpeed);
+        float towardNet = -horizontalVelocity.Z * (int)side;
+        if (isCurvedApproach)
+        {
+            if (towardNet < -0.5f)
+                return 0f;
+            float speed = MathF.Sqrt(horizontalVelocity.X * horizontalVelocity.X + horizontalVelocity.Z * horizontalVelocity.Z);
+            return System.Math.Clamp(speed / maxSpd, 0f, 1f);
+        }
+
+        if (towardNet <= 0.05f)
+            return 0f;
+        float effectiveApproachSpeed = MathF.Sqrt(towardNet * towardNet + (horizontalVelocity.X * 0.45f) * (horizontalVelocity.X * 0.45f));
+        return System.Math.Clamp(effectiveApproachSpeed / maxSpd, 0f, 1f);
+    }
+
+    /// <summary>
+    /// Computes effective vertical jump height (meters) by combining standing vertical ratio
+    /// with penultimate-step horizontal approach momentum conversion.
+    /// </summary>
+    public static float ComputeEffectiveJumpHeight(
+        PhysicalProfile profile,
+        float approachMomentum01)
+    {
+        float m = System.Math.Clamp(approachMomentum01, 0f, 1f);
+        float scale = profile.StandingJumpRatio + profile.ApproachJumpBonusRatio * m;
+        return MathF.Max(0.20f, profile.JumpHeight * scale);
+    }
+
+    /// <summary>
+    /// Computes initial vertical takeoff velocity (m/s) required to reach the momentum-scaled jump height.
+    /// </summary>
+    public static float ComputeEffectiveJumpVelocity(
+        PhysicalProfile profile,
+        float approachMomentum01,
+        float gravity = 9.81f)
+    {
+        float g = MathF.Max(0.01f, gravity);
+        return MathF.Sqrt(2f * g * ComputeEffectiveJumpHeight(profile, approachMomentum01));
+    }
+
+    /// <summary>
+    /// Computes the world-space Y height of the attacker's striking hand at peak jump,
+    /// derived strictly from momentum-scaled effective jump height and articulated rig FK.
+    /// </summary>
+    public static float ComputeAttackerStrikeApexY(
+        PhysicalProfile attackerProfile,
+        RigConfig? rigConfig = null,
+        float approachMomentum01 = 0.75f)
+    {
+        return ComputeEffectiveJumpHeight(attackerProfile, approachMomentum01)
             + RigPoseSolver.ComputeStrikeHandApexLocalY(attackerProfile.SwingFactor, rigConfig);
     }
 
@@ -115,11 +171,12 @@ public static class JumpTiming
         PhysicalProfile attackerProfile,
         float sampledTimingErrorSec,
         float gravity,
-        RigConfig? rigConfig = null)
+        RigConfig? rigConfig = null,
+        float approachMomentum01 = 0.75f)
     {
         float g = MathF.Max(0.01f, gravity);
-        float tPeak = attackerProfile.JumpVelocity(g) / g;
-        float strikeApexY = ComputeAttackerStrikeApexY(attackerProfile, rigConfig);
+        float tPeak = ComputeEffectiveJumpVelocity(attackerProfile, approachMomentum01, g) / g;
+        float strikeApexY = ComputeAttackerStrikeApexY(attackerProfile, rigConfig, approachMomentum01);
         float setApexY = ballPos.Y + (ballVel.Y > 0f ? (ballVel.Y * ballVel.Y) / (2f * g) : 0f);
         float targetY = MathF.Min(strikeApexY, setApexY);
         float tBall = PredictBallTimeToHeight(ballPos, ballVel, targetY, g);
@@ -154,17 +211,19 @@ public static class JumpTiming
         CourtSpec court,
         BlockTuning? blockTuning = null,
         float expectedSpikeSpeed = 0f,
-        StatScalingConfig? scaling = null)
+        StatScalingConfig? scaling = null,
+        float approachMomentum01 = 0f)
     {
         if (blockOrder == BlockOrder.StayBack)
             return new JumpTimingDecision(false, false, 99f, 0f, 0f);
 
         float g = MathF.Max(0.01f, court.Gravity);
-        float tPeak = blockerProfile.JumpVelocity(g) / g;
+        float tPeak = ComputeEffectiveJumpVelocity(blockerProfile, approachMomentum01, g) / g;
+        float blockerMaxReach = blockerProfile.StandingReach + ComputeEffectiveJumpHeight(blockerProfile, approachMomentum01);
         float setApexY = ballPos.Y + (ballVel.Y > 0f ? (ballVel.Y * ballVel.Y) / (2f * g) : 0f);
         float targetY = MathF.Max(
             court.NetHeight + court.BallRadius,
-            MathF.Min(blockerProfile.MaxReachHeight, setApexY));
+            MathF.Min(blockerMaxReach, setApexY));
         float tBall = PredictBallTimeToHeight(ballPos, ballVel, targetY, g);
         bool lateralOk = MathF.Abs(blockerX - perceivedAttackSpot.X) <= maxLateralReachMeters;
 

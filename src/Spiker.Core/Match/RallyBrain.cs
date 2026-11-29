@@ -509,7 +509,8 @@ public static class RallyBrain
         MatchTuning? tuning = null,
         TeamOrders? orders = null,
         AerodynamicsConfig? aero = null,
-        IReadOnlyList<Vec3>? blockerPositions = null)
+        IReadOnlyList<Vec3>? blockerPositions = null,
+        float approachMomentum01 = 1.0f)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var aeroCfg = aero ?? AerodynamicsConfig.Default;
@@ -556,15 +557,19 @@ public static class RallyBrain
         float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: true, prof.TopspinScale);
         float effGravity = court.Gravity + extraDown;
 
+        float momentumSpikeMult = prof.StandingSpikeSpeedRatio
+            + prof.ApproachSpikeBonusRatio * System.Math.Clamp(approachMomentum01, 0f, 1f);
+        float effectiveMaxSpikeSpeed = prof.MaxSpikeSpeed * momentumSpikeMult;
+
         Vec3 idealVel;
         if (!isHeavyTopspin)
         {
-            (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, court.NetHeight + cfg.FloatServeNetClearanceMeters, effGravity, prof.MaxSpikeSpeed);
+            (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, court.NetHeight + cfg.FloatServeNetClearanceMeters, effGravity, effectiveMaxSpikeSpeed);
         }
         else
         {
             float dist = Vec3.Distance(contactPos, aim);
-            float desiredSpeed = prof.MaxSpikeSpeed * cfg.SpikeSpeedUsageRatio;
+            float desiredSpeed = effectiveMaxSpikeSpeed * cfg.SpikeSpeedUsageRatio;
             float flightTime = System.Math.Clamp(dist / desiredSpeed, cfg.SpikeMinFlightSec, cfg.SpikeMaxFlightSec);
             idealVel = BallTrajectory.SolveForFlightTime(contactPos, aim, flightTime, effGravity);
 
@@ -575,7 +580,7 @@ public static class RallyBrain
                 {
                     float yAtNet = contactPos.Y + idealVel.Y * tNet - 0.5f * effGravity * tNet * tNet;
                     if (yAtNet < minNetClearY)
-                        (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, minNetClearY, effGravity, prof.MaxSpikeSpeed);
+                        (idealVel, _) = BallTrajectory.SolvePassingThroughNet(contactPos, aim, minNetClearY, effGravity, effectiveMaxSpikeSpeed);
                 }
             }
         }
@@ -774,7 +779,12 @@ public static class RallyBrain
                 else
                 {
                     var takeoff = Formations.AttackSpot(team, i, court, isFront, fCfg);
-                    waypoints = new[] { Formations.ApproachStartSpot(takeoff, team.Side, court, fCfg), takeoff };
+                    Vec3 approachStart = isFront && (primaryTempo is AttackTempo.SecondShoot or AttackTempo.ThirdHigh)
+                        ? Formations.WideArcApproachStartSpot(
+                            takeoff, team.Side, court,
+                            team.Roster[i].Stats.ToPhysicalProfile().WideArcApproachWidthRatio, fCfg)
+                        : Formations.ApproachStartSpot(takeoff, team.Side, court, fCfg);
+                    waypoints = new[] { approachStart, takeoff };
                 }
             }
             else
@@ -800,7 +810,10 @@ public static class RallyBrain
                     var takeoff = Formations.AttackSpot(team, i, court, isFrontRow: true, fCfg);
                     bool behind = (takeoff.X - setterPos.X) * s < -court.HalfWidth * 0.06f;
                     planDir = behind ? SetDirection.BackSet : SetDirection.FrontSet;
-                    waypoints = new[] { Formations.ApproachStartSpot(takeoff, team.Side, court, fCfg), takeoff };
+                    var approachStart = Formations.WideArcApproachStartSpot(
+                        takeoff, team.Side, court,
+                        team.Roster[i].Stats.ToPhysicalProfile().WideArcApproachWidthRatio, fCfg);
+                    waypoints = new[] { approachStart, takeoff };
                 }
             }
 
@@ -1248,11 +1261,15 @@ public static class RallyBrain
         CourtSpec court,
         Random rng,
         MatchTuning? tuning = null,
-        AerodynamicsConfig? aero = null)
+        AerodynamicsConfig? aero = null,
+        float approachMomentum01 = 1.0f)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var aeroCfg = aero ?? AerodynamicsConfig.Default;
         var prof = attacker.Stats.ToPhysicalProfile();
+        float momentumSpikeMult = prof.StandingSpikeSpeedRatio
+            + prof.ApproachSpikeBonusRatio * System.Math.Clamp(approachMomentum01, 0f, 1f);
+        float effectiveMaxSpikeSpeed = prof.MaxSpikeSpeed * momentumSpikeMult;
 
         var flightMode = BallFlightMode.Topspin;
         float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: true, prof.TopspinScale);
@@ -1261,7 +1278,7 @@ public static class RallyBrain
         // Pass cleanly through net height at outer hand height while descending into the in-bounds back corner!
         float netPassY = System.Math.Clamp(toolAim.HandEdgeTarget.Y, court.NetHeight + court.BallRadius + cfg.SpikeNetClearanceMeters, court.NetHeight + court.BallRadius + 0.58f);
         var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(
-            contactPos, toolAim.FloorAimPoint, netPassY, effGravity, prof.MaxSpikeSpeed * cfg.SpikeSpeedUsageRatio);
+            contactPos, toolAim.FloorAimPoint, netPassY, effGravity, effectiveMaxSpikeSpeed * cfg.SpikeSpeedUsageRatio);
 
         float cone = prof.ErrorConeDeg * cfg.SpikeErrorConeMult * 0.65f * PlayerHabits.ErrorConeMultiplier(attacker.Habits.Tool);
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, cone, rng);

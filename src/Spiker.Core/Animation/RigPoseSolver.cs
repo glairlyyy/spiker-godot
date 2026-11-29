@@ -353,7 +353,52 @@ public static class RigPoseSolver
                 rightKneeX = 0.30f * ext;
                 break;
             }
+
+            case PlayerPoseAction.Backpedal:
+            {
+                float speedFrac = System.Math.Clamp(input.HorizontalSpeed / cfg.MinMaxRunSpeedRef, 0f, 1.15f);
+                float s = -MathF.Sin(input.MoveCyclePhase);
+                hipsY = cfg.HipsHeightMeters - 0.11f;
+                torsoX = 0.22f + 0.10f * speedFrac;
+                leftHipX = -0.25f - s * 0.48f * speedFrac;
+                rightHipX = -0.25f + s * 0.48f * speedFrac;
+                leftKneeX = 0.42f + MathF.Max(0f, -s) * 0.55f * speedFrac;
+                rightKneeX = 0.42f + MathF.Max(0f, s) * 0.55f * speedFrac;
+                leftShoulderX = -0.58f + s * 0.28f * speedFrac;
+                rightShoulderX = -0.58f - s * 0.28f * speedFrac;
+                leftElbowX = -0.95f;
+                rightElbowX = -0.95f;
+                break;
+            }
+
+            case PlayerPoseAction.SideShuffleLeft:
+            case PlayerPoseAction.SideShuffleRight:
+            {
+                float speedFrac = System.Math.Clamp(input.HorizontalSpeed / cfg.MinMaxRunSpeedRef, 0f, 1.0f);
+                float s = MathF.Sin(input.MoveCyclePhase);
+                float dir = input.Action == PlayerPoseAction.SideShuffleLeft ? 1f : -1f;
+                hipsY = cfg.HipsHeightMeters - 0.16f;
+                torsoX = 0.28f;
+                torsoZ = -dir * 0.08f * speedFrac;
+                leftHipX = -0.42f - s * 0.28f * speedFrac;
+                rightHipX = -0.42f + s * 0.28f * speedFrac;
+                leftKneeX = 0.70f + MathF.Max(0f, s) * 0.25f * speedFrac;
+                rightKneeX = 0.70f + MathF.Max(0f, -s) * 0.25f * speedFrac;
+                leftShoulderX = -0.82f;
+                rightShoulderX = -0.82f;
+                leftShoulderZ = -0.18f;
+                rightShoulderZ = 0.18f;
+                leftElbowX = -0.55f;
+                rightElbowX = -0.55f;
+                break;
+            }
         }
+
+        // Clamped anatomical head look-at (+Z forward, +Y up, +X left):
+        // negative headX pitches chin up toward high balls; positive headY turns head left.
+        float headScale = input.Action == PlayerPoseAction.DiveReach ? 0.35f : 1.0f;
+        headY = System.Math.Clamp(input.HeadLookYawRad, -0.95f, 0.95f) * headScale;
+        headX = System.Math.Clamp(input.HeadLookPitchRad, -0.85f, 0.45f) * headScale;
 
         // Forward-kinematics shoulder anchor in character-local space.
         float spinePitch = hipsX + torsoX;

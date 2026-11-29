@@ -27,6 +27,9 @@ public partial class PlayerAgent : Node3D
     public bool IsFrontRow { get; private set; } = true;
     public bool WasFakedOut => _wasFakedOut;
     public bool CanDoubleJumpNow => _wasFakedOut && !_usedDoubleJumpThisRally && Profile.CanQuickRejump;
+    public float TakeoffMomentum01 { get; private set; }
+    public float CurrentApproachMomentum01 => JumpTiming.ComputeApproachMomentum01(
+        new Vec3(Velocity.X, 0f, Velocity.Z), Side, Profile, _isCurvedApproach);
     public float RecoveryRemainingSec => _recoveryTimer;
     public PlayerPoseAction PoseAction { get; private set; } = PlayerPoseAction.Idle;
     public bool IsSwingActive => PoseAction == PlayerPoseAction.SpikeSwing;
@@ -43,6 +46,9 @@ public partial class PlayerAgent : Node3D
     private Label3D _overheadLabel = null!;
     private IReadOnlyList<PlayerAgent>? _teammates;
     private Vector3 _moveTarget;
+    private Vector3 _lookTargetPos = new(0f, 2.4f, 0f);
+    private bool _isCurvedApproach;
+    private FootworkDecision _lastFootwork;
     private readonly Queue<Vector3> _moveWaypoints = new();
     private float _reactionTimer;
     private float _recoveryTimer;
@@ -60,6 +66,7 @@ public partial class PlayerAgent : Node3D
     private bool _aiSightVisible = true;
     private string _calloutTag = "";
     private float _calloutTimer;
+    private CourtSpec _court = CourtSpec.Default4v4;
     private BlockTuning _blockTuning = BlockTuning.Default;
     private StaminaTuning _staminaTuning = StaminaTuning.Default;
     private StatScalingConfig _statScaling = StatScalingConfig.Default;
@@ -70,6 +77,8 @@ public partial class PlayerAgent : Node3D
     private const float QuickRejumpWindowSec = 0.90f;
 
     public void SetTeammates(IReadOnlyList<PlayerAgent> teammates) => _teammates = teammates;
+    public void SetLookTarget(Vector3 ballWorldPos) => _lookTargetPos = ballWorldPos;
+    public void SetCurvedApproach(bool isCurved) => _isCurvedApproach = isCurved;
 
     public void MarkFakedOut()
     {
@@ -82,6 +91,8 @@ public partial class PlayerAgent : Node3D
     {
         _wasFakedOut = false;
         _usedDoubleJumpThisRally = false;
+        _isCurvedApproach = false;
+        TakeoffMomentum01 = 0f;
     }
 
     public void SetAiSightVisible(bool visible)
@@ -309,10 +320,36 @@ public partial class PlayerAgent : Node3D
         LiveState?.DrainActionStamina(_staminaTuning.JumpCost * costMult);
         RefreshProfile();
 
+        // Real kinetic approach momentum -> vertical jump height transfer (blockers jump from standing vertical)
+        float mom01 = asBlock ? 0f : CurrentApproachMomentum01;
+        TakeoffMomentum01 = mom01;
         float velScale = isDoubleJump ? MathF.Sqrt(Profile.ReflexRejumpHeightScale) : 1.0f;
-        float zVel = Velocity.Z + -(int)Side * forwardImpulse;
-        Velocity = new Vector3(Velocity.X, Profile.JumpVelocity(_gravity) * velScale, zVel);
+        float jumpVelY = JumpTiming.ComputeEffectiveJumpVelocity(Profile, mom01, _gravity) * velScale;
+
+        float xVel;
+        float zVel;
+        if (asBlock)
+        {
+            xVel = Velocity.X * 0.25f;
+            zVel = Velocity.Z * 0.15f;
+        }
+        else if (forwardImpulse > 0f)
+        {
+            // Legal FIVB Back-Row Pipe athletic broad jump carrying forward across the 3m line
+            xVel = Velocity.X * 0.55f;
+            float netDir = -(int)Side;
+            zVel = netDir * MathF.Max(MathF.Abs(Velocity.Z), forwardImpulse);
+        }
+        else
+        {
+            // Front-Row athletic forward momentum carry (clamped safely from crossing the net in _PhysicsProcess)
+            xVel = Velocity.X * 0.45f;
+            zVel = Velocity.Z * _statScaling.FrontRowAirCarryScale;
+        }
+
+        Velocity = new Vector3(xVel, jumpVelY, zVel);
         _wasAirborne = true;
+        _isCurvedApproach = false;
         _facingYawRad = DefaultNetFacingYaw();
         SetBlockActive(asBlock);
         SetPoseAction(asBlock ? PlayerPoseAction.BlockReach : PlayerPoseAction.SpikeWindup, 0f);
@@ -338,6 +375,8 @@ public partial class PlayerAgent : Node3D
         _wasAirborne = false;
         _wasFakedOut = false;
         _usedDoubleJumpThisRally = false;
+        _isCurvedApproach = false;
+        TakeoffMomentum01 = 0f;
         _poseHoldTimer = 0f;
         _actionTimer = 0f;
         _calloutTag = "";
@@ -406,42 +445,67 @@ public partial class PlayerAgent : Node3D
             _poseHoldTimer = MathF.Max(0f, _poseHoldTimer - dt);
 
         Vector3 vel = Velocity;
+        Vector3 toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
+        float dist = toTarget.Length();
 
-        if (_reactionTimer <= 0f && _recoveryTimer <= 0f)
+        if (IsGrounded)
         {
-            Vector3 toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
-            float dist = toTarget.Length();
-
-            while (_moveWaypoints.Count > 0 && dist <= WaypointAdvanceDistMeters)
+            if (_reactionTimer <= 0f && _recoveryTimer <= 0f)
             {
-                _moveTarget = _moveWaypoints.Dequeue();
-                toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
-                dist = toTarget.Length();
+                while (_moveWaypoints.Count > 0 && dist <= WaypointAdvanceDistMeters)
+                {
+                    _moveTarget = _moveWaypoints.Dequeue();
+                    toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
+                    dist = toTarget.Length();
+                }
+
+                Vector3 moveDir = dist > 0.06f ? toTarget / dist : Vector3.Zero;
+                _lastFootwork = LocomotionSolver.EvaluateFootwork(
+                    GlobalPosition.ToCore(),
+                    moveDir.ToCore(),
+                    dist,
+                    _lookTargetPos.ToCore(),
+                    Side,
+                    IsBlocking,
+                    _isCurvedApproach,
+                    _court,
+                    Profile,
+                    _statScaling);
+
+                Vector3 desiredVel = Vector3.Zero;
+                if (dist > 0.06f)
+                {
+                    float maxGaitSpeed = Profile.MaxRunSpeed * _lastFootwork.SpeedMultiplier;
+                    float targetSpeed = _moveWaypoints.Count > 0
+                        ? maxGaitSpeed
+                        : MathF.Min(maxGaitSpeed, MathF.Sqrt(2f * Profile.Acceleration * dist));
+                    desiredVel = moveDir * targetSpeed;
+                }
+
+                // Predictive tangential sidestep + personal-space separation so teammates smoothly walk around each other
+                if (!IsBlocking && _teammates != null)
+                    desiredVel += ComputeSeparation(desiredVel, isNearTarget: dist <= 0.18f);
+
+                Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
+                Vector3 nextHoriz = horizVel.MoveToward(desiredVel, Profile.Acceleration * dt);
+                vel.X = nextHoriz.X;
+                vel.Z = nextHoriz.Z;
             }
-
-            Vector3 desiredVel = Vector3.Zero;
-
-            if (dist > 0.06f)
+            else
             {
-                float targetSpeed = _moveWaypoints.Count > 0
-                    ? Profile.MaxRunSpeed
-                    : MathF.Min(Profile.MaxRunSpeed, MathF.Sqrt(2f * Profile.Acceleration * dist));
-                desiredVel = (toTarget / dist) * targetSpeed;
+                _lastFootwork = LocomotionSolver.EvaluateFootwork(
+                    GlobalPosition.ToCore(), Vec3.Zero, 0f, _lookTargetPos.ToCore(),
+                    Side, IsBlocking, false, _court, Profile, _statScaling);
+                vel.X = Mathf.MoveToward(vel.X, 0f, Profile.Acceleration * dt);
+                vel.Z = Mathf.MoveToward(vel.Z, 0f, Profile.Acceleration * dt);
             }
-
-            // Predictive tangential sidestep + personal-space separation so teammates smoothly walk around each other
-            if (!IsBlocking && _teammates != null)
-                desiredVel += ComputeSeparation(desiredVel, isNearTarget: dist <= 0.18f);
-
-            Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
-            Vector3 nextHoriz = horizVel.MoveToward(desiredVel, Profile.Acceleration * dt);
-            vel.X = nextHoriz.X;
-            vel.Z = nextHoriz.Z;
         }
         else
         {
-            vel.X = Mathf.MoveToward(vel.X, 0f, Profile.Acceleration * dt);
-            vel.Z = Mathf.MoveToward(vel.Z, 0f, Profile.Acceleration * dt);
+            // Keep head look-at tracking the live ball while preserving ballistic mid-air horizontal carry
+            _lastFootwork = LocomotionSolver.EvaluateFootwork(
+                GlobalPosition.ToCore(), Vec3.Zero, 0f, _lookTargetPos.ToCore(),
+                Side, IsBlocking, false, _court, Profile, _statScaling);
         }
 
         if (!IsGrounded || vel.Y > 0f)
@@ -472,6 +536,7 @@ public partial class PlayerAgent : Node3D
             if (_wasAirborne)
             {
                 _wasAirborne = false;
+                TakeoffMomentum01 = 0f;
                 // Normal landings enforce full stat-scaled LandingRecoverySec; only a faked-out fresh Elite triggers instant reflex crouch!
                 float cooldown = CanDoubleJumpNow ? Profile.ReflexRejumpRecoverySec : Profile.LandingRecoverySec;
                 _jumpCooldownTimer = cooldown;
@@ -495,7 +560,7 @@ public partial class PlayerAgent : Node3D
         _actionTimer += dt;
         _moveCyclePhase += dt * RigConfig.RunStrideFreqRad * System.Math.Clamp(horizSpeed / RigConfig.MinMaxRunSpeedRef, 0.2f, 1.35f);
 
-        // State machine transitions driven by live physical motion
+        // State machine transitions driven by live physical motion + Pro Footwork gait
         if (_recoveryTimer > 0f)
         {
             if (PoseAction != PlayerPoseAction.DiveReach)
@@ -524,10 +589,17 @@ public partial class PlayerAgent : Node3D
         {
             // Hold active ground skill pose
         }
-        else if (horizSpeed > 0.45f)
+        else if (horizSpeed > 0.40f)
         {
-            if (PoseAction != PlayerPoseAction.Run)
-                SetPoseAction(PlayerPoseAction.Run, 0f);
+            var movePose = _lastFootwork.Gait switch
+            {
+                MovementGait.Backpedal => PlayerPoseAction.Backpedal,
+                MovementGait.SideShuffleLeft => PlayerPoseAction.SideShuffleLeft,
+                MovementGait.SideShuffleRight => PlayerPoseAction.SideShuffleRight,
+                _ => PlayerPoseAction.Run
+            };
+            if (PoseAction != movePose)
+                SetPoseAction(movePose, 0f);
         }
         else
         {
@@ -535,12 +607,13 @@ public partial class PlayerAgent : Node3D
                 SetPoseAction(PlayerPoseAction.Idle, 0f);
         }
 
-        // Smooth facing yaw: face run direction while sprinting, face net when blocking/spiking/ready
+        // Smooth pro facing yaw: watch ball/court via LocomotionSolver (never turn back during normal transitions!)
         float targetYaw = DefaultNetFacingYaw();
         if (PoseAction == PlayerPoseAction.DiveReach || PoseAction == PlayerPoseAction.PassPlatform)
             targetYaw = _facingYawRad;
-        else if (PoseAction == PlayerPoseAction.Run && horizSpeed > 0.65f)
-            targetYaw = MathF.Atan2(Velocity.X, Velocity.Z);
+        else if (PoseAction is PlayerPoseAction.Idle or PlayerPoseAction.Run or PlayerPoseAction.Backpedal
+            or PlayerPoseAction.SideShuffleLeft or PlayerPoseAction.SideShuffleRight or PlayerPoseAction.JumpLoad)
+            targetYaw = _lastFootwork.TargetFacingYawRad;
 
         if (dt > 0f)
             _facingYawRad = Mathf.LerpAngle(_facingYawRad, targetYaw, MathF.Min(1f, dt * 14f));
@@ -565,7 +638,9 @@ public partial class PlayerAgent : Node3D
             SwingStrikeDurationSec: Profile.SwingStrikeDurationSec,
             SwingWindupDurationSec: Profile.SwingWindupDurationSec,
             SwingFollowDurationSec: Profile.SwingFollowDurationSec,
-            DiveExtendDurationSec: Profile.DiveExtendDurationSec
+            DiveExtendDurationSec: Profile.DiveExtendDurationSec,
+            HeadLookYawRad: _lastFootwork.HeadLookYawRad,
+            HeadLookPitchRad: _lastFootwork.HeadLookPitchRad
         );
         var pose = RigPoseSolver.Solve(poseInput, RigConfig);
         _rig.ApplyPose(pose, PoseAction, Profile.BlockPressTiltDeg);

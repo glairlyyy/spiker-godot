@@ -214,4 +214,27 @@ public static class Formations
             : System.Math.Clamp(stepBackZ, court.HalfLength * 0.14f, court.HalfLength * 0.92f);
         return new Vec3(takeoffSpot.X, 0f, clampedZ);
     }
+
+    /// <summary>
+    /// Computes a wide-arc approach start spot for wing attackers, flaring outside the sideline
+    /// (scaled by WideArcApproachWidthRatio) so they build full kinetic runway speed on a diagonal sprint in.
+    /// Center/Pipe approaches retain their natural court-lane runway.
+    /// </summary>
+    public static Vec3 WideArcApproachStartSpot(
+        Vec3 takeoffSpot,
+        CourtSide side,
+        CourtSpec court,
+        float wideWidthRatio,
+        FormationConfig? config = null)
+    {
+        var baseStart = ApproachStartSpot(takeoffSpot, side, court, config);
+        if (MathF.Abs(takeoffSpot.X) >= court.HalfWidth * 0.45f)
+        {
+            float wingSign = takeoffSpot.X >= 0f ? 1f : -1f;
+            float flareX = wingSign * court.HalfWidth * System.Math.Clamp(wideWidthRatio, 1.02f, 1.32f);
+            return new Vec3(flareX, 0f, baseStart.Z);
+        }
+
+        return baseStart;
+    }
 }

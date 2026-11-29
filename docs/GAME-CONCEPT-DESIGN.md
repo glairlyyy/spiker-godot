@@ -88,6 +88,13 @@ All curves below read from `LiveState.LiveStats` (including `Stamina` fatigue an
 - **Between-Rally Recovery (`RallyRecovery`):** Scaled by `Endurance` (`Profile.StaminaRecoveryScale`) so high-Endurance athletes recover noticeably more gas between points.
 - **Action Drain Efficiency (`JumpCost`, `HitCost`, `SprintCostPerSec`):** Scaled inversely by `Endurance` (`Profile.StaminaDrainScale`) so stamina-specialist athletes sustain peak form deep into 15-point sets.
 
+### 3.8 Pro Volleyball Footwork, Head Look-At, Wide-Arc Runway & Kinetic Approach Momentum
+- **3-Mode Footwork (Backpedal, Side-Shuffle, Turn-Sprint):** Pro players keep their torso open to the court instead of turning their backs unnecessarily. **Backpedal** (`0.70–0.88x` forward speed via `Profile.BackpedalSpeedRatio`) and **Side-Shuffle** (`0.76–0.92x` via `Profile.SideShuffleSpeedRatio`) scale with `Agility + Flexibility` (+ fatigue). Players only turn into a full forward sprint on long emergency chases (`dist > HalfLength * TurnSprintDistanceThresholdRatio`, default `0.52`) or curved attacking approaches.
+- **Head Look-At Tracking:** Independently of torso heading during backpedals, lateral shuffles, or curved runways, players orient their head/gaze toward the live ball or setter cues for authentic court awareness and readable body language.
+- **Wide-Arc Outside-Sideline Wing Runway:** High-`Agility` wing spikers flare outside the sideline (`1.08–1.25x HalfWidth` via `Profile.WideArcApproachWidthRatio`, scaled by `Agility` + fatigue) to carve a longer diagonal approach runway and enter the net at full kinetic momentum.
+- **Penultimate-Step Momentum → Jump Height:** Standing leaps produce `82–88%` of peak `JumpHeight` (`Profile.StandingJumpRatio`, scaled by `Strength`). A full running approach converts horizontal momentum through the penultimate step into `+14%..+24%` extra vertical lift (`Profile.ApproachJumpBonusRatio`, scaled by `Agility + LoadDepthFactor` + fatigue), allowing runway attackers to soar to `100–106%` over stationary blockers while retaining a controlled `FrontRowAirCarryScale` (`0.42`) of forward mid-air carry.
+- **Kinetic Approach → Spike Impact:** Standing or off-balance swings deliver `85–89%` of `MaxSpikeSpeed` (`Profile.StandingSpikeSpeedRatio`, scaled by `Strength`), whereas full-momentum approaches add `+13%..+21%` (`Profile.ApproachSpikeBonusRatio`, scaled by `Strength + SwingFactor + Agility` + fatigue) to reach `100–108%` peak strike velocity.
+
 ---
 
 ## 4. Explicitly Deferred to Phase 2+

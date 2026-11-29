@@ -103,5 +103,22 @@
   "CommitFakeSpanPenaltySec": 0.28,
   "CommitFakeMinPenaltySec": 0.18,
   "CommitFakeMaxPenaltySec": 0.62,
-  "CommitFakeFatiguePenaltyScale": 0.30
+  "CommitFakeFatiguePenaltyScale": 0.30,
+
+  "BackpedalSpeedBaseRatio": 0.70,
+  "BackpedalSpeedSpanRatio": 0.18,
+  "SideShuffleSpeedBaseRatio": 0.76,
+  "SideShuffleSpeedSpanRatio": 0.16,
+  "TurnSprintDistanceThresholdRatio": 0.52,
+  "StandingJumpBaseRatio": 0.82,
+  "StandingJumpStrengthSpanRatio": 0.06,
+  "ApproachJumpBonusBaseRatio": 0.14,
+  "ApproachJumpBonusSpanRatio": 0.10,
+  "FrontRowAirCarryScale": 0.42,
+  "StandingSpikeSpeedBaseRatio": 0.85,
+  "StandingSpikeSpeedSpanRatio": 0.04,
+  "ApproachSpikeBonusBaseRatio": 0.13,
+  "ApproachSpikeBonusSpanRatio": 0.08,
+  "WideArcApproachBaseWidthRatio": 1.08,
+  "WideArcApproachAgilitySpanRatio": 0.17
 }

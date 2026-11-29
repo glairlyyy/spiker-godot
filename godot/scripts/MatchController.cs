@@ -391,6 +391,10 @@ public partial class MatchController : Node3D
         var ballPos = _ball.GlobalPosition;
         var ballVel = _ball.LinearVelocity;
 
+        // Keep every player's chest orientation & head look-at tracking the live ball
+        foreach (var a in _agentsA) a.SetLookTarget(ballPos);
+        foreach (var b in _agentsB) b.SetLookTarget(ballPos);
+
         // Live real-input AI perception runs continuously regardless of touch cooldown
         if (_phase == RallyPhase.IncomingBall)
             UpdateLiveReceivePerception(dt, ballPos, ballVel);
@@ -666,6 +670,7 @@ public partial class MatchController : Node3D
         foreach (var approach in plan.AllAttackerApproaches)
         {
             var agent = agents[approach.PlayerIndex];
+            agent.SetCurvedApproach(approach.Tempo == AttackTempo.Slide);
             agent.SetMoveWaypoints(approach.Waypoints, applyReactionDelay: false);
 
             if (approach.IsPrimary)
@@ -1042,7 +1047,8 @@ public partial class MatchController : Node3D
                 ballPos.ToCore(), ballVel.ToCore(),
                 horizDist, jumpDistThreshold,
                 attacker.Profile, _attackerTimingErrorSec,
-                _spec.Gravity, attacker.RigConfig);
+                _spec.Gravity, attacker.RigConfig,
+                approachMomentum01: attacker.CurrentApproachMomentum01);
             if (atkDecision.ShouldJump)
             {
                 float broadJump = _plannedTempo == AttackTempo.BackRowPipe ? attacker.Profile.PipeBroadJumpImpulse : 0f;
@@ -1175,16 +1181,17 @@ public partial class MatchController : Node3D
                     effectiveOrders = orders with { SpikeAim = attackPolicy.ChosenAction.Aim };
             }
 
+            float takeoffMom = attacker.TakeoffMomentum01;
             ShotResult shot;
             if (emergencySave)
                 shot = RallyBrain.ComputeFreeBall(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng);
             else if (toolAim.HasValue)
             {
-                shot = RallyBrain.ComputeToolSpike(liveAttacker, ballPos.ToCore(), toolAim.Value, _spec, _rng);
+                shot = RallyBrain.ComputeToolSpike(liveAttacker, ballPos.ToCore(), toolAim.Value, _spec, _rng, approachMomentum01: takeoffMom);
                 attacker.SetCalloutTag("TOOL!", 1.15f);
             }
             else
-                shot = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: effectiveOrders, blockerPositions: blockerPosList);
+                shot = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: effectiveOrders, blockerPositions: blockerPosList, approachMomentum01: takeoffMom);
 
             _isServeFlight = false;
             _clippedNetOnFlight = false;

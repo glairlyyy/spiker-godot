@@ -151,6 +151,16 @@ public readonly record struct PlayerStats(
         float staminaRecoveryScale = cfg.StaminaRecoveryMinScale + (cfg.StaminaRecoveryMaxScale - cfg.StaminaRecoveryMinScale) * endN;
         float staminaDrainScale = cfg.StaminaDrainMaxScale - (cfg.StaminaDrainMaxScale - cfg.StaminaDrainMinScale) * endN;
 
+        // Footwork, wide-arc runway & kinetic approach momentum
+        float footworkN = 0.60f * agiN + 0.40f * flexN;
+        float backpedalSpeedRatio = System.Math.Clamp((cfg.BackpedalSpeedBaseRatio + cfg.BackpedalSpeedSpanRatio * footworkN) * fatigueScale, 0.55f, 0.95f);
+        float sideShuffleSpeedRatio = System.Math.Clamp((cfg.SideShuffleSpeedBaseRatio + cfg.SideShuffleSpeedSpanRatio * footworkN) * fatigueScale, 0.60f, 0.96f);
+        float standingJumpRatio = cfg.StandingJumpBaseRatio + cfg.StandingJumpStrengthSpanRatio * strN;
+        float approachJumpBonusRatio = (cfg.ApproachJumpBonusBaseRatio + cfg.ApproachJumpBonusSpanRatio * (0.55f * agiN + 0.45f * depthN)) * fatigueScale;
+        float standingSpikeSpeedRatio = cfg.StandingSpikeSpeedBaseRatio + cfg.StandingSpikeSpeedSpanRatio * strN;
+        float approachSpikeBonusRatio = (cfg.ApproachSpikeBonusBaseRatio + cfg.ApproachSpikeBonusSpanRatio * (0.45f * strN + 0.30f * swingN + 0.25f * agiN)) * fatigueScale;
+        float wideArcApproachWidthRatio = cfg.WideArcApproachBaseWidthRatio + cfg.WideArcApproachAgilitySpanRatio * agiN * fatigueScale;
+
         return new PhysicalProfile(
             MaxRunSpeed: maxRunSpeed,
             Acceleration: acceleration,
@@ -185,7 +195,14 @@ public readonly record struct PlayerStats(
             TopspinScale: topspinScale,
             FloatWobbleScale: floatWobbleScale,
             StaminaRecoveryScale: staminaRecoveryScale,
-            StaminaDrainScale: staminaDrainScale
+            StaminaDrainScale: staminaDrainScale,
+            BackpedalSpeedRatio: backpedalSpeedRatio,
+            SideShuffleSpeedRatio: sideShuffleSpeedRatio,
+            StandingJumpRatio: standingJumpRatio,
+            ApproachJumpBonusRatio: approachJumpBonusRatio,
+            StandingSpikeSpeedRatio: standingSpikeSpeedRatio,
+            ApproachSpikeBonusRatio: approachSpikeBonusRatio,
+            WideArcApproachWidthRatio: wideArcApproachWidthRatio
         );
     }
 }
@@ -227,7 +244,14 @@ public readonly record struct PhysicalProfile(
     float TopspinScale = 1.0f,
     float FloatWobbleScale = 1.0f,
     float StaminaRecoveryScale = 1.0f,
-    float StaminaDrainScale = 1.0f
+    float StaminaDrainScale = 1.0f,
+    float BackpedalSpeedRatio = 0.78f,
+    float SideShuffleSpeedRatio = 0.84f,
+    float StandingJumpRatio = 0.85f,
+    float ApproachJumpBonusRatio = 0.18f,
+    float StandingSpikeSpeedRatio = 0.87f,
+    float ApproachSpikeBonusRatio = 0.16f,
+    float WideArcApproachWidthRatio = 1.15f
 )
 {
     public float MaxReachHeight => StandingReach + JumpHeight;

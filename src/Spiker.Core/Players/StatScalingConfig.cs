@@ -122,7 +122,25 @@ public sealed record StatScalingConfig(
     float CommitFakeSpanPenaltySec = 0.28f,
     float CommitFakeMinPenaltySec = 0.18f,
     float CommitFakeMaxPenaltySec = 0.62f,
-    float CommitFakeFatiguePenaltyScale = 0.30f
+    float CommitFakeFatiguePenaltyScale = 0.30f,
+
+    // Footwork, Wide-Arc Runway & Kinetic Approach Momentum
+    float BackpedalSpeedBaseRatio = 0.70f,
+    float BackpedalSpeedSpanRatio = 0.18f,
+    float SideShuffleSpeedBaseRatio = 0.76f,
+    float SideShuffleSpeedSpanRatio = 0.16f,
+    float TurnSprintDistanceThresholdRatio = 0.52f,
+    float StandingJumpBaseRatio = 0.82f,
+    float StandingJumpStrengthSpanRatio = 0.06f,
+    float ApproachJumpBonusBaseRatio = 0.14f,
+    float ApproachJumpBonusSpanRatio = 0.10f,
+    float FrontRowAirCarryScale = 0.42f,
+    float StandingSpikeSpeedBaseRatio = 0.85f,
+    float StandingSpikeSpeedSpanRatio = 0.04f,
+    float ApproachSpikeBonusBaseRatio = 0.13f,
+    float ApproachSpikeBonusSpanRatio = 0.08f,
+    float WideArcApproachBaseWidthRatio = 1.08f,
+    float WideArcApproachAgilitySpanRatio = 0.17f
 )
 {
     private static readonly JsonSerializerOptions ReadOptions = new()
