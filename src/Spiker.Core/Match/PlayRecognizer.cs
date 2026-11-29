@@ -69,9 +69,16 @@ public static class PlayRecognizer
             return new RecognizedPlay(RecognizedPlayKind.OpponentError, "OUT ERROR", cfg.OpponentErrorMorale);
         }
 
-        // Ball landed IN on the loser's court
+        // Ball landed IN on a court
         if (ctx.WasServeOnly)
         {
+            // Serve hit the net and dropped onto the serving team's own side -> service error, NOT an ace!
+            if (ctx.Winner != ctx.LastTouchSide)
+            {
+                string errLabel = ctx.ClippedNetOnFinalFlight ? "SERVICE NET ERROR" : "SERVICE ERROR";
+                return new RecognizedPlay(RecognizedPlayKind.OpponentError, errLabel, cfg.OpponentErrorMorale);
+            }
+
             if (ctx.ClippedNetOnFinalFlight)
                 return new RecognizedPlay(RecognizedPlayKind.LetAce, "LET ACE!", cfg.LetAceMorale);
 
@@ -82,6 +89,13 @@ public static class PlayRecognizer
 
         if (ctx.WasBlockedOnFinalExchange && ctx.Winner == ctx.LastTouchSide)
             return new RecognizedPlay(RecognizedPlayKind.StuffBlockKill, "STUFF KILL!", cfg.StuffBlockKillMorale);
+
+        // Unblocked shot (e.g. spike/pass/set hitting the net and dropping on own court) -> error, NOT a kill!
+        if (!ctx.WasBlockedOnFinalExchange && ctx.Winner != ctx.LastTouchSide)
+        {
+            string errLabel = ctx.ClippedNetOnFinalFlight ? "NET ERROR" : "UNFORCED ERROR";
+            return new RecognizedPlay(RecognizedPlayKind.OpponentError, errLabel, cfg.OpponentErrorMorale);
+        }
 
         if (ctx.LastAttackWasDump)
             return new RecognizedPlay(RecognizedPlayKind.SetterDumpKill, "SETTER DUMP!", cfg.SetterDumpKillMorale);

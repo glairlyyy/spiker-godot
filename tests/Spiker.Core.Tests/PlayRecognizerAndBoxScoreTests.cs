@@ -52,4 +52,34 @@ public class PlayRecognizerAndBoxScoreTests
         Assert.Equal(1, box.TeamB.Blocks);
         Assert.Contains("BOX  A:", box.FormatHudLine());
     }
+
+    [Fact]
+    public void ServeOrUnblockedShotDroppingOnOwnCourt_IsOpponentError_NotAceOrKill()
+    {
+        var serveNetErr = PlayRecognizer.Recognize(new RallyOutcomeContext(
+            Winner: CourtSide.TeamB,
+            LastTouchSide: CourtSide.TeamA,
+            LandedInBounds: true,
+            WasServeOnly: true,
+            ClippedNetOnFinalFlight: true,
+            WasBlockedOnFinalExchange: false,
+            LastAttackTempo: null,
+            LastAttackWasTip: false,
+            WasFault: false));
+        Assert.Equal(RecognizedPlayKind.OpponentError, serveNetErr.Kind);
+        Assert.Equal("SERVICE NET ERROR", serveNetErr.Callout);
+
+        var spikeNetErr = PlayRecognizer.Recognize(new RallyOutcomeContext(
+            Winner: CourtSide.TeamB,
+            LastTouchSide: CourtSide.TeamA,
+            LandedInBounds: true,
+            WasServeOnly: false,
+            ClippedNetOnFinalFlight: true,
+            WasBlockedOnFinalExchange: false,
+            LastAttackTempo: AttackTempo.SecondShoot,
+            LastAttackWasTip: false,
+            WasFault: false));
+        Assert.Equal(RecognizedPlayKind.OpponentError, spikeNetErr.Kind);
+        Assert.Equal("NET ERROR", spikeNetErr.Callout);
+    }
 }

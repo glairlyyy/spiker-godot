@@ -72,6 +72,7 @@ public partial class MatchController : Node3D
     private bool _lastAttackWasDump;
     private bool _lastAttackWasBackSet;
     private bool _isServeFlight;
+    private bool _deadBallNoPlay;
     private bool _clippedNetOnFlight;
     private bool _blockedOnFinalExchange;
     private bool _lastAttackWasTip;
@@ -229,6 +230,7 @@ public partial class MatchController : Node3D
         _wasMinusTempoWhiff = false;
         _minusPreJumpTriggered = false;
         _minusSwingEvaluated = false;
+        _deadBallNoPlay = false;
 
         ResetTeamPositions(_teamA, _agentsA);
         ResetTeamPositions(_teamB, _agentsB);
@@ -277,6 +279,7 @@ public partial class MatchController : Node3D
         _wasMinusTempoWhiff = false;
         _lastAttackWasDump = false;
         _lastAttackWasBackSet = false;
+        _deadBallNoPlay = false;
 
         var servingSide = _match.ServingSide;
         var (servingTeam, servingAgents) = GetSide(servingSide);
@@ -361,7 +364,7 @@ public partial class MatchController : Node3D
             return;
         }
 
-        if (_phase == RallyPhase.Ready || _phase == RallyPhase.MatchOver)
+        if (_phase == RallyPhase.Ready || _phase == RallyPhase.MatchOver || _deadBallNoPlay)
             return;
 
         var ballPos = _ball.GlobalPosition;
@@ -523,7 +526,12 @@ public partial class MatchController : Node3D
         if (outcome == TouchOutcome.Valid)
             return true;
 
-        string faultText = outcome == TouchOutcome.FourHitsFault ? "4 HITS FAULT!" : "DOUBLE CONTACT!";
+        string faultText = outcome switch
+        {
+            TouchOutcome.FourHitsFault => "4 HITS FAULT!",
+            TouchOutcome.ServiceFault => "SERVICE FAULT!",
+            _ => "DOUBLE CONTACT!"
+        };
         _debugVisuals.SpawnImpactEffect(pos, faultText, new Color(1.0f, 0.20f, 0.16f));
         AwardPoint(Opposite(side), $"{faultText} by {side}", landedInBounds: false, wasFault: true, pos);
         return false;
@@ -1111,9 +1119,14 @@ public partial class MatchController : Node3D
         _touches.RecordTeamTouch(CourtSide.TeamA, (wsIdx + 1) % 4);
         _touches.RecordTeamTouch(CourtSide.TeamA, (wsIdx + 2) % 4);
         _isServeFlight = false;
+        _deadBallNoPlay = false;
         _clippedNetOnFlight = false;
         _blockedOnFinalExchange = false;
         _lastAttackWasTip = false;
+        _lastAttackWasDump = false;
+        _lastAttackWasBackSet = false;
+        _wasSeamServe = false;
+        _wasMinusTempoWhiff = false;
         _activeSide = CourtSide.TeamA;
         _attackerIdx = wsIdx;
         _plannedTempo = AttackTempo.ThirdHigh;
@@ -1154,6 +1167,7 @@ public partial class MatchController : Node3D
         _touches.RecordBlockTouch(blocker.Side);
         _blockedOnFinalExchange = true;
         _isServeFlight = false;
+        _deadBallNoPlay = false;
 
         Vector3 localHit = blocker.BlockHandsBody.ToLocal(worldPos);
         var deflection = BlockBrain.ResolveBlockDeflection(
@@ -1208,6 +1222,16 @@ public partial class MatchController : Node3D
 
         _touches.OnBallCrossedNet(enteredSide);
 
+        if (_deadBallNoPlay && _touches.CanSidePlayBall(enteredSide))
+        {
+            _deadBallNoPlay = false;
+            _activeSide = enteredSide;
+            _phase = RallyPhase.IncomingBall;
+            BeginLiveReceiveTracking(drawSimpleArc: true);
+            UpdateHud();
+            return;
+        }
+
         if ((_phase == RallyPhase.Setting || _phase == RallyPhase.Attacking) && enteredSide != _activeSide)
         {
             TransitionSideToBase(_activeSide);
@@ -1238,6 +1262,7 @@ public partial class MatchController : Node3D
 
     private void AwardPoint(CourtSide pointWinner, string reason, bool landedInBounds, bool wasFault, Vector3 impactPos)
     {
+        _deadBallNoPlay = false;
         _debugVisuals.ClearPerceivedSpots();
         _debugVisuals.ClearFunnelOverlay();
 
@@ -1315,6 +1340,24 @@ public partial class MatchController : Node3D
             ? (vel.Z < 0f ? CourtSide.TeamA : CourtSide.TeamB)
             : _spec.SideOf(pos.ToCore());
 
+        // FIVB rule: serving team can NEVER play their own serve bouncing back off the net,
+        // and a team that already used 3 touches cannot play a net rebound back onto their own side.
+        if (!_touches.CanSidePlayBall(targetSide))
+        {
+            _deadBallNoPlay = true;
+            _activePlayerIdx = -1;
+            _secondaryReceiverIdx = -1;
+            _debugVisuals.ClearPerceivedSpots();
+            _debugVisuals.ClearFunnelOverlay();
+            _debugVisuals.DrawActualOnly(pos.ToCore(), vel.ToCore(), _spec.Gravity);
+            _detailLine = _touches.IsServeInFlight
+                ? $"SERVICE NET ERROR — serve rebounded back onto {targetSide}!"
+                : $"NET ERROR — {targetSide} has no touches left!";
+            UpdateHud();
+            return;
+        }
+
+        _deadBallNoPlay = false;
         _activeSide = targetSide;
         _phase = RallyPhase.IncomingBall;
         BeginLiveReceiveTracking(drawSimpleArc: true);

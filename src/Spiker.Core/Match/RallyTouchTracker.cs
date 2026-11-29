@@ -6,11 +6,12 @@ public enum TouchOutcome
 {
     Valid,
     DoubleContactFault,
-    FourHitsFault
+    FourHitsFault,
+    ServiceFault
 }
 
 /// <summary>
-/// Pure C# FIVB 3-touch, double-contact, and block-touch exemption state tracker.
+/// Pure C# FIVB 3-touch, double-contact, service-fault, and block-touch exemption state tracker.
 /// </summary>
 public sealed class RallyTouchTracker
 {
@@ -18,6 +19,7 @@ public sealed class RallyTouchTracker
     public CourtSide LastTouchSide { get; private set; }
     public int TouchCount { get; private set; }
     public int LastPlayerIndex { get; private set; } = -1;
+    public bool IsServeInFlight { get; private set; }
 
     public void ResetForServe(CourtSide servingSide)
     {
@@ -25,6 +27,23 @@ public sealed class RallyTouchTracker
         PossessingSide = Opposite(servingSide);
         TouchCount = 0;
         LastPlayerIndex = -1;
+        IsServeInFlight = true;
+    }
+
+    /// <summary>
+    /// Returns false when <paramref name="side"/> cannot legally touch the ball
+    /// (e.g., serving team trying to play their own serve bouncing back off the net,
+    /// or a team that already used all 3 touches without an opponent block).
+    /// </summary>
+    public bool CanSidePlayBall(CourtSide side)
+    {
+        if (IsServeInFlight && side == LastTouchSide)
+            return false;
+
+        if (side == PossessingSide && TouchCount >= 3)
+            return false;
+
+        return true;
     }
 
     /// <summary>
@@ -36,6 +55,7 @@ public sealed class RallyTouchTracker
         LastTouchSide = blockerSide;
         TouchCount = 0;
         LastPlayerIndex = -1;
+        IsServeInFlight = false;
     }
 
     /// <summary>
@@ -43,6 +63,9 @@ public sealed class RallyTouchTracker
     /// </summary>
     public void OnBallCrossedNet(CourtSide enteredSide)
     {
+        if (IsServeInFlight && enteredSide != LastTouchSide)
+            IsServeInFlight = false;
+
         if (PossessingSide != enteredSide)
         {
             PossessingSide = enteredSide;
@@ -56,6 +79,12 @@ public sealed class RallyTouchTracker
     /// </summary>
     public TouchOutcome RecordTeamTouch(CourtSide side, int playerIndex)
     {
+        // FIVB Rule 12.6: the serving team can never play their own serve (e.g. bouncing back off the net)
+        if (IsServeInFlight && side == LastTouchSide)
+            return TouchOutcome.ServiceFault;
+
+        IsServeInFlight = false;
+
         if (side != PossessingSide)
         {
             PossessingSide = side;
