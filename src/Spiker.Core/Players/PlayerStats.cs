@@ -107,6 +107,16 @@ public readonly record struct PlayerStats(
         // Reaction delay: Wit governs how fast the player reads the setter/ball trajectory
         float reactionDelaySec = 0.32f - 0.22f * witN;
 
+        // Landing absorption & quick second jump: only fresh high-Agility + high-Flexibility athletes can quick re-jump!
+        float springN = 0.55f * agiN + 0.30f * flexN + 0.15f * endN;
+        bool canQuickRejump = s.Agility >= 80f && s.Flexibility >= 76f && s.StaminaRatio >= 0.45f;
+        float landingRecoverySec = canQuickRejump
+            ? (0.34f - 0.12f * springN)
+            : (0.84f - 0.30f * springN) * (1f + 0.35f * (1f - freshFactor));
+        float rejumpHeightScale = canQuickRejump
+            ? (0.78f + 0.14f * springN)
+            : 0.70f;
+
         return new PhysicalProfile(
             MaxRunSpeed: maxRunSpeed,
             Acceleration: acceleration,
@@ -120,7 +130,10 @@ public readonly record struct PlayerStats(
             ReactionDelaySec: reactionDelaySec,
             MaxStamina: s.MaxStamina,
             SwingFactor: swing,
-            LoadDepthFactor: depth
+            LoadDepthFactor: depth,
+            LandingRecoverySec: landingRecoverySec,
+            CanQuickRejump: canQuickRejump,
+            RejumpHeightScale: rejumpHeightScale
         );
     }
 }
@@ -141,7 +154,10 @@ public readonly record struct PhysicalProfile(
     float ReactionDelaySec,
     float MaxStamina,
     float SwingFactor,
-    float LoadDepthFactor
+    float LoadDepthFactor,
+    float LandingRecoverySec = 0.60f,
+    bool CanQuickRejump = false,
+    float RejumpHeightScale = 0.72f
 )
 {
     public float MaxReachHeight => StandingReach + JumpHeight;

@@ -977,27 +977,30 @@ public partial class MatchController : Node3D
 
         // Tempo-distinct jump load crouch & takeoff window (Minus already jumped before Touch 2)
         float jumpDistThreshold = MathF.Max(1.25f, _spec.HalfWidth * tempoProfile.JumpTriggerHorizRatio);
-        if (_plannedTempo != AttackTempo.MinusTempo && attacker.IsGrounded && !_wasMinusTempoWhiff)
+        if (_plannedTempo != AttackTempo.MinusTempo && attacker.CanJump && !_wasMinusTempoWhiff)
         {
-            if (horizDist < jumpDistThreshold && ballPos.Y > 2.10f && ballVel.Y < 2.8f)
+            bool ballInAttackJumpHeight = ballPos.Y > 2.10f && ballPos.Y <= attacker.Profile.MaxReachHeight + 0.95f && ballVel.Y < 2.8f;
+            if (horizDist < jumpDistThreshold && ballInAttackJumpHeight)
             {
                 float broadJump = _plannedTempo == AttackTempo.BackRowPipe ? _tempoTuning.PipeBroadJumpImpulse : 0f;
                 attacker.TriggerJump(asBlock: false, forwardImpulse: broadJump);
             }
-            else if (horizDist < jumpDistThreshold + 0.65f && ballPos.Y > 2.40f)
+            else if (horizDist < jumpDistThreshold + 0.65f && ballPos.Y > 2.40f && ballPos.Y <= attacker.Profile.MaxReachHeight + 1.45f)
             {
                 attacker.TriggerJumpLoad();
             }
         }
 
-        // Pure Blocker AI: blockers cannot jump until their Wit reaction / Commit fake-out timer finishes!
+        // Pure Blocker AI: blockers cannot jump until Wit reaction / fake-out AND landing recovery finish,
+        // and wait until the ball approaches realistic strike height (or the hitter launches) instead of early pogo-jumping!
         var (_, defAgents) = GetSide(Opposite(_activeSide));
         if (ballPos.Y > 2.15f && ballVel.Y < 2.8f)
         {
             foreach (int bIdx in _assignedBlockers)
             {
                 var blocker = defAgents[bIdx];
-                if (blocker.IsGrounded && !blocker.IsReacting && MathF.Abs(blocker.GlobalPosition.X - ballPos.X) < 1.85f)
+                bool ballNearStrikeZone = ballPos.Y <= blocker.Profile.MaxReachHeight + 0.90f || !attacker.IsGrounded;
+                if (blocker.CanJump && !blocker.IsReacting && ballNearStrikeZone && MathF.Abs(blocker.GlobalPosition.X - ballPos.X) < 1.85f)
                     blocker.TriggerJump(asBlock: true);
             }
         }

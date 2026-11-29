@@ -22,6 +22,7 @@ public partial class PlayerAgent : Node3D
 
     public Vector3 Velocity { get; private set; }
     public bool IsGrounded => GlobalPosition.Y <= 0.01f && Velocity.Y <= 0.01f;
+    public bool CanJump => IsGrounded && _jumpCooldownTimer <= 0f && _recoveryTimer <= 0f;
     public bool IsBlocking { get; private set; }
     public bool IsFrontRow { get; private set; } = true;
     public float RecoveryRemainingSec => _recoveryTimer;
@@ -43,6 +44,9 @@ public partial class PlayerAgent : Node3D
     private readonly Queue<Vector3> _moveWaypoints = new();
     private float _reactionTimer;
     private float _recoveryTimer;
+    private float _jumpCooldownTimer;
+    private float _timeSinceLastLanding = 99f;
+    private bool _wasAirborne;
     private float _poseHoldTimer;
     private float _actionTimer;
     private float _moveCyclePhase;
@@ -58,6 +62,7 @@ public partial class PlayerAgent : Node3D
     private const float HardBodySpacingMeters = 0.64f;
     private const float SidestepAvoidRadiusMeters = 1.35f;
     private const float WaypointAdvanceDistMeters = 0.48f;
+    private const float QuickRejumpWindowSec = 0.90f;
 
     public void SetTeammates(IReadOnlyList<PlayerAgent> teammates) => _teammates = teammates;
 
@@ -278,14 +283,20 @@ public partial class PlayerAgent : Node3D
 
     public void TriggerJump(bool asBlock = false, float forwardImpulse = 0f)
     {
-        if (!IsGrounded) return;
-        LiveState?.DrainStamina(_staminaTuning.JumpCost);
+        if (!CanJump) return;
+        bool isQuickRejump = _timeSinceLastLanding < QuickRejumpWindowSec;
+        LiveState?.DrainStamina(_staminaTuning.JumpCost * (isQuickRejump ? 1.25f : 1.0f));
         RefreshProfile();
+
+        float velScale = isQuickRejump ? MathF.Sqrt(Profile.RejumpHeightScale) : 1.0f;
         float zVel = Velocity.Z + -(int)Side * forwardImpulse;
-        Velocity = new Vector3(Velocity.X, Profile.JumpVelocity(_gravity), zVel);
+        Velocity = new Vector3(Velocity.X, Profile.JumpVelocity(_gravity) * velScale, zVel);
+        _wasAirborne = true;
         _facingYawRad = DefaultNetFacingYaw();
         SetBlockActive(asBlock);
         SetPoseAction(asBlock ? PlayerPoseAction.BlockReach : PlayerPoseAction.SpikeWindup, 0f);
+        if (isQuickRejump && Profile.CanQuickRejump)
+            SetCalloutTag("2ND JUMP!", 0.90f);
     }
 
     public void TeleportTo(Vector3 pos)
@@ -296,6 +307,9 @@ public partial class PlayerAgent : Node3D
         Velocity = Vector3.Zero;
         _reactionTimer = 0f;
         _recoveryTimer = 0f;
+        _jumpCooldownTimer = 0f;
+        _timeSinceLastLanding = 99f;
+        _wasAirborne = false;
         _poseHoldTimer = 0f;
         _actionTimer = 0f;
         _calloutTag = "";
@@ -354,6 +368,12 @@ public partial class PlayerAgent : Node3D
                 RefreshLabel();
         }
 
+        if (_jumpCooldownTimer > 0f)
+            _jumpCooldownTimer = MathF.Max(0f, _jumpCooldownTimer - dt);
+
+        if (IsGrounded)
+            _timeSinceLastLanding = MathF.Min(99f, _timeSinceLastLanding + dt);
+
         if (_poseHoldTimer > 0f)
             _poseHoldTimer = MathF.Max(0f, _poseHoldTimer - dt);
 
@@ -411,12 +431,24 @@ public partial class PlayerAgent : Node3D
         else if (Side == CourtSide.TeamB && nextPos.Z < minNetClearance)
             nextPos.Z = minNetClearance;
 
+        if (nextPos.Y > 0.05f)
+            _wasAirborne = true;
+
         if (nextPos.Y <= 0f)
         {
             nextPos.Y = 0f;
             vel.Y = 0f;
             if (IsBlocking)
                 SetBlockActive(false);
+
+            if (_wasAirborne)
+            {
+                _wasAirborne = false;
+                _jumpCooldownTimer = Profile.LandingRecoverySec;
+                _timeSinceLastLanding = 0f;
+                if (_recoveryTimer <= 0f)
+                    SetPoseAction(PlayerPoseAction.JumpLoad, MathF.Min(0.18f, Profile.LandingRecoverySec * 0.45f));
+            }
         }
 
         GlobalPosition = nextPos;

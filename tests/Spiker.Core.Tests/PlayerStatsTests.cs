@@ -42,4 +42,22 @@ public class PlayerStatsTests
         Assert.True(tired.JumpHeight < fresh.JumpHeight);
         Assert.True(tired.ErrorConeDeg > fresh.ErrorConeDeg);
     }
+
+    [Fact]
+    public void QuickRejump_OnlyUnlockedByFreshHighAgilityAndFlexibilityPlayers()
+    {
+        var med = new PlayerStats(62, 62, 60, 60, 60, StaminaRatio: 1.0f).ToPhysicalProfile();
+        var eliteFresh = new PlayerStats(84, 88, 82, 82, 80, StaminaRatio: 1.0f).ToPhysicalProfile();
+        var eliteTired = new PlayerStats(84, 88, 82, 82, 80, StaminaRatio: 0.25f).ToPhysicalProfile();
+
+        Assert.False(med.CanQuickRejump);
+        Assert.True(med.LandingRecoverySec >= 0.55f, $"Expected Med landing recovery >= 0.55s, got {med.LandingRecoverySec:F2}s");
+
+        Assert.True(eliteFresh.CanQuickRejump);
+        Assert.True(eliteFresh.LandingRecoverySec <= 0.30f, $"Expected Elite fresh quick re-jump <= 0.30s, got {eliteFresh.LandingRecoverySec:F2}s");
+        Assert.True(eliteFresh.RejumpHeightScale > med.RejumpHeightScale);
+
+        Assert.False(eliteTired.CanQuickRejump);
+        Assert.True(eliteTired.LandingRecoverySec > eliteFresh.LandingRecoverySec * 1.8f);
+    }
 }
