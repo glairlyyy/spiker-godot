@@ -25,6 +25,8 @@ public partial class PlayerAgent : Node3D
     public bool CanJump => IsGrounded && _jumpCooldownTimer <= 0f && _recoveryTimer <= 0f;
     public bool IsBlocking { get; private set; }
     public bool IsFrontRow { get; private set; } = true;
+    public bool WasFakedOut => _wasFakedOut;
+    public bool CanDoubleJumpNow => _wasFakedOut && !_usedDoubleJumpThisRally && Profile.CanQuickRejump;
     public float RecoveryRemainingSec => _recoveryTimer;
     public PlayerPoseAction PoseAction { get; private set; } = PlayerPoseAction.Idle;
     public bool IsSwingActive => PoseAction == PlayerPoseAction.SpikeSwing;
@@ -47,6 +49,8 @@ public partial class PlayerAgent : Node3D
     private float _jumpCooldownTimer;
     private float _timeSinceLastLanding = 99f;
     private bool _wasAirborne;
+    private bool _wasFakedOut;
+    private bool _usedDoubleJumpThisRally;
     private float _poseHoldTimer;
     private float _actionTimer;
     private float _moveCyclePhase;
@@ -58,6 +62,7 @@ public partial class PlayerAgent : Node3D
     private float _calloutTimer;
     private BlockTuning _blockTuning = BlockTuning.Default;
     private StaminaTuning _staminaTuning = StaminaTuning.Default;
+    private StatScalingConfig _statScaling = StatScalingConfig.Default;
     private const float MinTeammateSpacingMeters = 1.15f;
     private const float HardBodySpacingMeters = 0.64f;
     private const float SidestepAvoidRadiusMeters = 1.35f;
@@ -65,6 +70,19 @@ public partial class PlayerAgent : Node3D
     private const float QuickRejumpWindowSec = 0.90f;
 
     public void SetTeammates(IReadOnlyList<PlayerAgent> teammates) => _teammates = teammates;
+
+    public void MarkFakedOut()
+    {
+        _wasFakedOut = true;
+        if (IsGrounded && CanDoubleJumpNow && _jumpCooldownTimer > Profile.ReflexRejumpRecoverySec)
+            _jumpCooldownTimer = Profile.ReflexRejumpRecoverySec;
+    }
+
+    public void ResetRallyJumpFlags()
+    {
+        _wasFakedOut = false;
+        _usedDoubleJumpThisRally = false;
+    }
 
     public void SetAiSightVisible(bool visible)
     {
@@ -97,13 +115,15 @@ public partial class PlayerAgent : Node3D
         BlockTuning? blockTuning = null,
         PlayerMatchState? liveState = null,
         StaminaTuning? staminaTuning = null,
-        RigConfig? rigConfig = null)
+        RigConfig? rigConfig = null,
+        StatScalingConfig? statScaling = null)
     {
         Def = def;
         LiveState = liveState;
         _staminaTuning = staminaTuning ?? StaminaTuning.Default;
+        _statScaling = statScaling ?? StatScalingConfig.Default;
         RigConfig = rigConfig ?? RigConfig.Default;
-        Profile = (LiveState?.LiveStats ?? def.Stats).ToPhysicalProfile();
+        Profile = (LiveState?.LiveStats ?? def.Stats).ToPhysicalProfile(_statScaling);
         Side = side;
         RosterIndex = rosterIndex;
         _gravity = gravity;
@@ -129,10 +149,9 @@ public partial class PlayerAgent : Node3D
 
     public void TriggerDiveRecovery(Vector3? towardBallPos = null)
     {
-        // Faster recovery for higher Agility & Flexibility (0.35s..0.72s)
-        float agiFlexNorm = ((Def.Stats.Agility + Def.Stats.Flexibility) * 0.5f - PlayerStats.MinStat)
-            / (PlayerStats.MaxStat - PlayerStats.MinStat);
-        _recoveryTimer = Mathf.Clamp(0.72f - 0.34f * agiFlexNorm, 0.35f, 0.75f);
+        // Driven strictly by LiveState.LiveStats (Agility + Flexibility + Stamina fatigue) via StatScalingConfig
+        RefreshProfile();
+        _recoveryTimer = Profile.DiveRecoverySec;
         if (towardBallPos.HasValue)
             FaceToward(towardBallPos.Value);
 
@@ -155,13 +174,13 @@ public partial class PlayerAgent : Node3D
     public void TriggerJumpLoad()
     {
         if (!IsGrounded || _recoveryTimer > 0f) return;
-        SetPoseAction(PlayerPoseAction.JumpLoad, 0.16f);
+        SetPoseAction(PlayerPoseAction.JumpLoad, Profile.JumpLoadLeadSec);
     }
 
     public void TriggerSpikeSwing()
     {
         _facingYawRad = DefaultNetFacingYaw();
-        SetPoseAction(PlayerPoseAction.SpikeSwing, RigConfig.SwingStrikeDurationSec + RigConfig.SwingFollowDurationSec);
+        SetPoseAction(PlayerPoseAction.SpikeSwing, Profile.SwingStrikeDurationSec + Profile.SwingFollowDurationSec);
     }
 
     public Vector3 GetBlockWallLocalHit(Vector3 worldHitPos)
@@ -175,13 +194,13 @@ public partial class PlayerAgent : Node3D
     public void RefreshProfile()
     {
         if (LiveState == null) return;
-        Profile = LiveState.LiveStats.ToPhysicalProfile();
+        Profile = LiveState.LiveStats.ToPhysicalProfile(_statScaling);
         RefreshLabel();
     }
 
     public void OnHitBall()
     {
-        LiveState?.DrainStamina(_staminaTuning.HitCost);
+        LiveState?.DrainActionStamina(_staminaTuning.HitCost);
         RefreshProfile();
     }
 
@@ -281,22 +300,29 @@ public partial class PlayerAgent : Node3D
         _moveTarget = first;
     }
 
-    public void TriggerJump(bool asBlock = false, float forwardImpulse = 0f)
+    public bool TriggerJump(bool asBlock = false, float forwardImpulse = 0f)
     {
-        if (!CanJump) return;
-        bool isQuickRejump = _timeSinceLastLanding < QuickRejumpWindowSec;
-        LiveState?.DrainStamina(_staminaTuning.JumpCost * (isQuickRejump ? 1.25f : 1.0f));
+        if (!CanJump) return false;
+
+        bool isDoubleJump = _timeSinceLastLanding < QuickRejumpWindowSec && CanDoubleJumpNow;
+        float costMult = isDoubleJump ? Profile.ReflexRejumpStaminaCostMult : 1.0f;
+        LiveState?.DrainActionStamina(_staminaTuning.JumpCost * costMult);
         RefreshProfile();
 
-        float velScale = isQuickRejump ? MathF.Sqrt(Profile.RejumpHeightScale) : 1.0f;
+        float velScale = isDoubleJump ? MathF.Sqrt(Profile.ReflexRejumpHeightScale) : 1.0f;
         float zVel = Velocity.Z + -(int)Side * forwardImpulse;
         Velocity = new Vector3(Velocity.X, Profile.JumpVelocity(_gravity) * velScale, zVel);
         _wasAirborne = true;
         _facingYawRad = DefaultNetFacingYaw();
         SetBlockActive(asBlock);
         SetPoseAction(asBlock ? PlayerPoseAction.BlockReach : PlayerPoseAction.SpikeWindup, 0f);
-        if (isQuickRejump && Profile.CanQuickRejump)
-            SetCalloutTag("2ND JUMP!", 0.90f);
+        if (isDoubleJump)
+        {
+            _usedDoubleJumpThisRally = true;
+            _wasFakedOut = false;
+            SetCalloutTag("DOUBLE JUMP!", 1.15f);
+        }
+        return isDoubleJump;
     }
 
     public void TeleportTo(Vector3 pos)
@@ -310,6 +336,8 @@ public partial class PlayerAgent : Node3D
         _jumpCooldownTimer = 0f;
         _timeSinceLastLanding = 99f;
         _wasAirborne = false;
+        _wasFakedOut = false;
+        _usedDoubleJumpThisRally = false;
         _poseHoldTimer = 0f;
         _actionTimer = 0f;
         _calloutTag = "";
@@ -444,10 +472,12 @@ public partial class PlayerAgent : Node3D
             if (_wasAirborne)
             {
                 _wasAirborne = false;
-                _jumpCooldownTimer = Profile.LandingRecoverySec;
+                // Normal landings enforce full stat-scaled LandingRecoverySec; only a faked-out fresh Elite triggers instant reflex crouch!
+                float cooldown = CanDoubleJumpNow ? Profile.ReflexRejumpRecoverySec : Profile.LandingRecoverySec;
+                _jumpCooldownTimer = cooldown;
                 _timeSinceLastLanding = 0f;
                 if (_recoveryTimer <= 0f)
-                    SetPoseAction(PlayerPoseAction.JumpLoad, MathF.Min(0.18f, Profile.LandingRecoverySec * 0.45f));
+                    SetPoseAction(PlayerPoseAction.JumpLoad, MathF.Min(Profile.JumpLoadLeadSec, cooldown * 0.85f));
             }
         }
 
@@ -478,8 +508,8 @@ public partial class PlayerAgent : Node3D
         }
         else if (PoseAction == PlayerPoseAction.SpikeSwing)
         {
-            if (_actionTimer >= RigConfig.SwingStrikeDurationSec)
-                SetPoseAction(PlayerPoseAction.SpikeFollowThrough, RigConfig.SwingFollowDurationSec);
+            if (_actionTimer >= Profile.SwingStrikeDurationSec)
+                SetPoseAction(PlayerPoseAction.SpikeFollowThrough, Profile.SwingFollowDurationSec);
         }
         else if (PoseAction == PlayerPoseAction.SpikeFollowThrough && _poseHoldTimer > 0f)
         {
@@ -529,11 +559,16 @@ public partial class PlayerAgent : Node3D
             SwingFactor: Profile.SwingFactor,
             LoadDepthFactor: Profile.LoadDepthFactor,
             DiveReachMeters: Profile.DiveReach,
-            BlockPressTiltDeg: _blockTuning.PressTiltDegrees,
-            IsRightHanded: (RosterIndex % 2 == 0)
+            BlockPressTiltDeg: Profile.BlockPressTiltDeg,
+            IsRightHanded: (RosterIndex % 2 == 0),
+            BlockSpreadDurationSec: Profile.BlockSpreadDurationSec,
+            SwingStrikeDurationSec: Profile.SwingStrikeDurationSec,
+            SwingWindupDurationSec: Profile.SwingWindupDurationSec,
+            SwingFollowDurationSec: Profile.SwingFollowDurationSec,
+            DiveExtendDurationSec: Profile.DiveExtendDurationSec
         );
         var pose = RigPoseSolver.Solve(poseInput, RigConfig);
-        _rig.ApplyPose(pose, PoseAction, _blockTuning.PressTiltDegrees);
+        _rig.ApplyPose(pose, PoseAction, Profile.BlockPressTiltDeg);
     }
 
     private Vector3 ComputeSeparation(Vector3 desiredVel, bool isNearTarget)

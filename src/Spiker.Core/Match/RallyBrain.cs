@@ -60,7 +60,8 @@ public readonly record struct ShotResult(
     Vec3 ActualVelocity,
     Vec3 AimPoint,
     BallFlightMode FlightMode = BallFlightMode.Standard,
-    float ExtraDownwardAccel = 0f
+    float ExtraDownwardAccel = 0f,
+    float FloatWobbleAccel = 0f
 );
 
 /// <summary>
@@ -304,7 +305,8 @@ public static class RallyBrain
         };
 
         var flightMode = useJumpServe ? BallFlightMode.Topspin : BallFlightMode.Float;
-        float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: false);
+        float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: false, prof.TopspinScale);
+        float floatWobble = aeroCfg.EffectiveFloatWobbleAccel(flightMode, prof.FloatWobbleScale);
         float effGravity = court.Gravity + extraDown;
 
         float habitMult = useJumpServe ? PlayerHabits.ErrorConeMultiplier(server.Habits.JumpServe) : 1.0f;
@@ -321,7 +323,7 @@ public static class RallyBrain
         var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(from, aim, targetNetY, effGravity, prof.MaxServeSpeed);
 
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, coneDeg, rng);
-        return new ShotResult(idealVel, actualVel, aim, flightMode, extraDown);
+        return new ShotResult(idealVel, actualVel, aim, flightMode, extraDown, floatWobble);
     }
 
     public static ShotResult ComputePass(
@@ -551,7 +553,7 @@ public static class RallyBrain
 
         bool isHeavyTopspin = contactPos.Y >= court.NetHeight + court.BallRadius;
         var flightMode = isHeavyTopspin ? BallFlightMode.Topspin : BallFlightMode.Standard;
-        float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: true);
+        float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: true, prof.TopspinScale);
         float effGravity = court.Gravity + extraDown;
 
         Vec3 idealVel;
@@ -1253,7 +1255,7 @@ public static class RallyBrain
         var prof = attacker.Stats.ToPhysicalProfile();
 
         var flightMode = BallFlightMode.Topspin;
-        float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: true);
+        float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: true, prof.TopspinScale);
         float effGravity = court.Gravity + extraDown;
 
         // Pass cleanly through net height at outer hand height while descending into the in-bounds back corner!

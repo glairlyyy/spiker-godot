@@ -147,7 +147,8 @@ public class PerceptionAiTests
 
         Assert.True(postSet.WasFakedOut, "Commit MB pulled by center decoy should be flagged WasFakedOut when live set goes to wing");
         Assert.True(postSet.FakedBlockerIndex >= 0);
-        Assert.Contains(postSet.Assignments, b => b.PlayerIndex == postSet.FakedBlockerIndex && b.ExtraReactionDelaySec >= BlockTuning.Default.CommitFakePenaltySec - 0.001f);
+        float expectedFakePenalty = BlockBrain.ComputeCommitFakePenaltySec(defTeam.Roster[postSet.FakedBlockerIndex].Stats);
+        Assert.Contains(postSet.Assignments, b => b.PlayerIndex == postSet.FakedBlockerIndex && b.ExtraReactionDelaySec >= expectedFakePenalty - 0.001f);
         Assert.True(postSet.PerceivedAttackX > 2.0f, $"Blocker should read wing lane from live ball vel, got X={postSet.PerceivedAttackX:F2}");
     }
 

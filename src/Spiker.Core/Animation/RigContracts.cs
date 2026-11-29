@@ -69,7 +69,12 @@ public readonly record struct RigPoseInput(
     float LoadDepthFactor,
     float DiveReachMeters,
     float BlockPressTiltDeg,
-    bool IsRightHanded = true);
+    bool IsRightHanded = true,
+    float BlockSpreadDurationSec = 0f,
+    float SwingStrikeDurationSec = 0f,
+    float SwingWindupDurationSec = 0f,
+    float SwingFollowDurationSec = 0f,
+    float DiveExtendDurationSec = 0f);
 
 /// <summary>
 /// Solved local-space joint rotations, root offset, and forward-kinematics hitbox anchors.

@@ -19,7 +19,8 @@ public class NetAiAndHabitsTests
         var plan = BlockBrain.PlanBlocks(team, positions, wingAttack, court, BlockOrder.Commit, isCommitPhase: false);
         var mbBlock = plan.First(b => team.Roster[b.PlayerIndex].Role == Role.MiddleBlocker);
 
-        Assert.True(mbBlock.ExtraReactionDelaySec >= BlockTuning.Default.CommitFakePenaltySec - 0.01f);
+        float expectedPenalty = BlockBrain.ComputeCommitFakePenaltySec(team.Roster[mbBlock.PlayerIndex].Stats);
+        Assert.True(mbBlock.ExtraReactionDelaySec >= expectedPenalty - 0.01f);
     }
 
     [Fact]

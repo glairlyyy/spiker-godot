@@ -54,10 +54,11 @@ public class PlayerStatsTests
         Assert.True(med.LandingRecoverySec >= 0.55f, $"Expected Med landing recovery >= 0.55s, got {med.LandingRecoverySec:F2}s");
 
         Assert.True(eliteFresh.CanQuickRejump);
-        Assert.True(eliteFresh.LandingRecoverySec <= 0.30f, $"Expected Elite fresh quick re-jump <= 0.30s, got {eliteFresh.LandingRecoverySec:F2}s");
-        Assert.True(eliteFresh.RejumpHeightScale > med.RejumpHeightScale);
+        Assert.True(eliteFresh.LandingRecoverySec >= 0.50f, $"Normal jumps always enforce full LandingRecoverySec, got {eliteFresh.LandingRecoverySec:F2}s");
+        Assert.True(eliteFresh.ReflexRejumpRecoverySec <= 0.16f, $"Expected Elite faked-only ReflexRejumpRecoverySec <= 0.16s, got {eliteFresh.ReflexRejumpRecoverySec:F2}s");
+        Assert.True(eliteFresh.ReflexRejumpHeightScale > med.RejumpHeightScale);
 
         Assert.False(eliteTired.CanQuickRejump);
-        Assert.True(eliteTired.LandingRecoverySec > eliteFresh.LandingRecoverySec * 1.8f);
+        Assert.True(eliteTired.LandingRecoverySec > eliteFresh.LandingRecoverySec);
     }
 }

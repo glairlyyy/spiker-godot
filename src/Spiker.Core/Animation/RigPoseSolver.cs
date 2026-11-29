@@ -25,6 +25,25 @@ public static class RigPoseSolver
             agentWorldPos.Z - localPos.X * s + localPos.Z * c);
     }
 
+    private static float ComputeSwingPeakReachFraction(float swingF)
+    {
+        return 0.86f + 0.14f * ((swingF - 0.55f) / 0.45f);
+    }
+
+    /// <summary>
+    /// Computes the character-local Y height of the striking hand at swing contact apex (t = 0.5),
+    /// derived strictly from RigConfig limb geometry and SwingFactor (zero hardcoded height offsets).
+    /// </summary>
+    public static float ComputeStrikeHandApexLocalY(float swingFactor, RigConfig? config = null)
+    {
+        var cfg = config ?? RigConfig.Default;
+        float swingF = System.Math.Clamp(swingFactor, 0.55f, 1.0f);
+        float shY = cfg.HipsHeightMeters + cfg.TorsoLengthMeters;
+        float armLen = cfg.UpperArmLengthMeters + cfg.ForearmLengthMeters + cfg.HandLengthMeters;
+        float reachFrac = ComputeSwingPeakReachFraction(swingF);
+        return shY + armLen * reachFrac;
+    }
+
     /// <summary>
     /// Solves joint rotations and local-space hitbox anchors for the requested player action.
     /// </summary>
@@ -135,7 +154,7 @@ public static class RigPoseSolver
 
             case PlayerPoseAction.SpikeWindup:
             {
-                float dur = System.Math.Max(0.001f, cfg.SwingWindupDurationSec);
+                float dur = System.Math.Max(0.001f, input.SwingWindupDurationSec > 0f ? input.SwingWindupDurationSec : cfg.SwingWindupDurationSec);
                 float t = System.Math.Clamp(elapsed / dur, 0f, 1f);
                 float sideSign = isRight ? -1f : 1f;
 
@@ -175,7 +194,7 @@ public static class RigPoseSolver
 
             case PlayerPoseAction.SpikeSwing:
             {
-                float dur = System.Math.Max(0.001f, cfg.SwingStrikeDurationSec);
+                float dur = System.Math.Max(0.001f, input.SwingStrikeDurationSec > 0f ? input.SwingStrikeDurationSec : cfg.SwingStrikeDurationSec);
                 float t = System.Math.Clamp(elapsed / dur, 0f, 1f);
                 float sideSign = isRight ? -1f : 1f;
                 swingProgress = t;
@@ -218,7 +237,7 @@ public static class RigPoseSolver
 
             case PlayerPoseAction.SpikeFollowThrough:
             {
-                float dur = System.Math.Max(0.001f, cfg.SwingFollowDurationSec);
+                float dur = System.Math.Max(0.001f, input.SwingFollowDurationSec > 0f ? input.SwingFollowDurationSec : cfg.SwingFollowDurationSec);
                 float t = System.Math.Clamp(elapsed / dur, 0f, 1f);
                 float sideSign = isRight ? -1f : 1f;
                 swingProgress = 1f;
@@ -259,7 +278,7 @@ public static class RigPoseSolver
 
             case PlayerPoseAction.BlockReach:
             {
-                float dur = System.Math.Max(0.001f, cfg.BlockSpreadDurationSec);
+                float dur = System.Math.Max(0.001f, input.BlockSpreadDurationSec > 0f ? input.BlockSpreadDurationSec : cfg.BlockSpreadDurationSec);
                 float p = System.Math.Clamp(elapsed / dur, 0f, 1f);
                 float spread = 1f - (1f - p) * (1f - p);
                 blockSpread = spread;
@@ -317,7 +336,7 @@ public static class RigPoseSolver
 
             case PlayerPoseAction.DiveReach:
             {
-                float dur = System.Math.Max(0.001f, cfg.DiveExtendDurationSec);
+                float dur = System.Math.Max(0.001f, input.DiveExtendDurationSec > 0f ? input.DiveExtendDurationSec : cfg.DiveExtendDurationSec);
                 float d = System.Math.Clamp(elapsed / dur, 0f, 1f);
                 float ext = 1f - (1f - d) * (1f - d);
                 diveExt = ext;
@@ -360,11 +379,12 @@ public static class RigPoseSolver
         }
 
         float hitX = (isRight ? -1f : 1f) * cfg.ShoulderHalfWidthMeters;
+        float peakSwingReachFrac = ComputeSwingPeakReachFraction(swingF);
         Vec3 strikeHand = input.Action switch
         {
             PlayerPoseAction.SpikeSwing => new Vec3(
                 hitX,
-                shY + armLen * (0.78f + 0.22f * MathF.Sin(swingPhaseT * MathF.PI)),
+                shY + armLen * (0.78f + (peakSwingReachFrac - 0.78f) * MathF.Sin(swingPhaseT * MathF.PI)),
                 shZ + 0.15f + 0.42f * swingPhaseT),
             PlayerPoseAction.SpikeWindup => new Vec3(
                 hitX,

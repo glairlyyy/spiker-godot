@@ -39,15 +39,20 @@ public sealed class PlayerMatchState
     public float MaxStamina { get; }
     public float CurrentStamina { get; private set; }
     public float Morale { get; private set; }
+    public float StaminaRecoveryScale { get; }
+    public float StaminaDrainScale { get; }
 
     public float StaminaRatio => MaxStamina > 0f ? System.Math.Clamp(CurrentStamina / MaxStamina, 0f, 1f) : 1f;
 
-    public PlayerMatchState(PlayerDef def)
+    public PlayerMatchState(PlayerDef def, StatScalingConfig? scaling = null)
     {
         Def = def;
         MaxStamina = def.Stats.MaxStamina;
         CurrentStamina = MaxStamina;
         Morale = def.Stats.Morale;
+        var profile = def.Stats.ToPhysicalProfile(scaling);
+        StaminaRecoveryScale = profile.StaminaRecoveryScale;
+        StaminaDrainScale = profile.StaminaDrainScale;
     }
 
     public PlayerStats LiveStats => Def.Stats with
@@ -61,10 +66,14 @@ public sealed class PlayerMatchState
         CurrentStamina = System.Math.Clamp(CurrentStamina - amount, 0f, MaxStamina);
     }
 
+    public void DrainActionStamina(float baseCost) => DrainStamina(baseCost * StaminaDrainScale);
+
     public void RecoverStamina(float amount)
     {
         CurrentStamina = System.Math.Clamp(CurrentStamina + amount, 0f, MaxStamina);
     }
+
+    public void RecoverRallyStamina(float baseRecovery) => RecoverStamina(baseRecovery * StaminaRecoveryScale);
 
     public void AddMorale(float delta)
     {
@@ -79,6 +88,7 @@ public sealed class MatchState
 {
     public MatchRulesConfig Rules { get; }
     public StaminaTuning Stamina { get; }
+    public StatScalingConfig Scaling { get; }
     public int ScoreA { get; private set; }
     public int ScoreB { get; private set; }
     public int RotationA { get; private set; }
@@ -94,13 +104,15 @@ public sealed class MatchState
         TeamDef teamB,
         CourtSide initialServer = CourtSide.TeamA,
         MatchRulesConfig? rules = null,
-        StaminaTuning? stamina = null)
+        StaminaTuning? stamina = null,
+        StatScalingConfig? scaling = null)
     {
         Rules = rules ?? MatchRulesConfig.Default;
         Stamina = stamina ?? StaminaTuning.Default;
+        Scaling = scaling ?? StatScalingConfig.Default;
         ServingSide = initialServer;
-        PlayersA = teamA.Roster.Select(p => new PlayerMatchState(p)).ToList();
-        PlayersB = teamB.Roster.Select(p => new PlayerMatchState(p)).ToList();
+        PlayersA = teamA.Roster.Select(p => new PlayerMatchState(p, Scaling)).ToList();
+        PlayersB = teamB.Roster.Select(p => new PlayerMatchState(p, Scaling)).ToList();
     }
 
     public IReadOnlyList<PlayerMatchState> PlayersOf(CourtSide side) =>
@@ -157,12 +169,12 @@ public sealed class MatchState
         foreach (var p in PlayersA)
         {
             p.AddMorale(pointWinner == CourtSide.TeamA ? Stamina.MoralePointWin : Stamina.MoralePointLoss);
-            p.RecoverStamina(Stamina.RallyRecovery);
+            p.RecoverRallyStamina(Stamina.RallyRecovery);
         }
         foreach (var p in PlayersB)
         {
             p.AddMorale(pointWinner == CourtSide.TeamB ? Stamina.MoralePointWin : Stamina.MoralePointLoss);
-            p.RecoverStamina(Stamina.RallyRecovery);
+            p.RecoverRallyStamina(Stamina.RallyRecovery);
         }
 
         CheckWinner();

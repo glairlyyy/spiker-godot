@@ -66,6 +66,36 @@ public readonly record struct BlockAssignment(
 /// </summary>
 public static class BlockBrain
 {
+    /// <summary>
+    /// Computes the Commit Decoy fake-out recovery freeze duration from the faked blocker's live Wit, Agility, and Stamina fatigue.
+    /// </summary>
+    public static float ComputeCommitFakePenaltySec(PlayerStats blockerLiveStats, StatScalingConfig? scaling = null)
+    {
+        var cfg = scaling ?? StatScalingConfig.Default;
+        var s = blockerLiveStats.Clamped();
+        float witN = (s.Wit - PlayerStats.MinStat) / (PlayerStats.MaxStat - PlayerStats.MinStat);
+        float agiN = (s.Agility - PlayerStats.MinStat) / (PlayerStats.MaxStat - PlayerStats.MinStat);
+        float fresh = System.Math.Clamp(s.StaminaRatio / MathF.Max(0.01f, cfg.FatigueThreshold), 0f, 1f);
+        float raw = (cfg.CommitFakeBasePenaltySec - cfg.CommitFakeSpanPenaltySec * (0.55f * witN + 0.45f * agiN))
+            * (1f + cfg.CommitFakeFatiguePenaltyScale * (1f - fresh));
+        return System.Math.Clamp(raw, cfg.CommitFakeMinPenaltySec, cfg.CommitFakeMaxPenaltySec);
+    }
+
+    internal static float ResolveCommitFakePenaltySec(
+        PlayerStats blockerLiveStats,
+        BlockTuning? tuning,
+        StatScalingConfig? scaling)
+    {
+        float statPenalty = ComputeCommitFakePenaltySec(blockerLiveStats, scaling);
+        if (tuning != null && tuning.CommitFakePenaltySec != BlockTuning.Default.CommitFakePenaltySec)
+        {
+            float ratio = tuning.CommitFakePenaltySec / MathF.Max(1e-4f, BlockTuning.Default.CommitFakePenaltySec);
+            return MathF.Max(0f, statPenalty * ratio);
+        }
+
+        return statPenalty;
+    }
+
     public static List<BlockAssignment> PlanBlocks(
         TeamDef defendingTeam,
         IReadOnlyList<Vec3> positions,
@@ -74,7 +104,8 @@ public static class BlockBrain
         BlockOrder mbOrder,
         bool isCommitPhase,
         BlockTuning? tuning = null,
-        Func<int, bool>? isFrontRow = null)
+        Func<int, bool>? isFrontRow = null,
+        StatScalingConfig? scaling = null)
     {
         var cfg = tuning ?? BlockTuning.Default;
         var result = new List<BlockAssignment>();
@@ -116,10 +147,10 @@ public static class BlockBrain
 
             // Real Commit risk: if MB committed to the middle and the setter went outside, they suffer a fake-out freeze penalty!
             float fakePenalty = (p.Role == Role.MiddleBlocker && mbOrder == BlockOrder.Commit && isWingAttack)
-                ? cfg.CommitFakePenaltySec
+                ? ResolveCommitFakePenaltySec(p.Stats, tuning, scaling)
                 : 0f;
 
-            var prof = p.Stats.ToPhysicalProfile();
+            var prof = p.Stats.ToPhysicalProfile(scaling);
             float dx = clampedX - positions[i].X;
             float dz = blockZ - positions[i].Z;
             float dist = MathF.Sqrt(dx * dx + dz * dz);
@@ -205,16 +236,22 @@ public static class BlockBrain
     /// <summary>
     /// Classifies where on the 3D block hand box the ball struck (in local box coordinates centered at 0,0,0).
     /// </summary>
-    public static BlockContactKind ClassifyBlockContact(Vec3 localHitOffset, BlockTuning? tuning = null)
+    public static BlockContactKind ClassifyBlockContact(
+        Vec3 localHitOffset,
+        BlockTuning? tuning = null,
+        float? softTouchTopZoneRatio = null,
+        float? toolEdgeZoneRatio = null)
     {
         var cfg = tuning ?? BlockTuning.Default;
         float halfW = cfg.HandBoxWidthMeters * 0.5f;
         float halfH = cfg.HandBoxHeightMeters * 0.5f;
+        float softRatio = softTouchTopZoneRatio ?? cfg.SoftTouchTopZoneRatio;
+        float toolRatio = toolEdgeZoneRatio ?? cfg.ToolEdgeZoneRatio;
 
-        if (localHitOffset.Y >= halfH * (1f - 2f * cfg.SoftTouchTopZoneRatio))
+        if (localHitOffset.Y >= halfH * (1f - 2f * softRatio))
             return BlockContactKind.SoftTouch;
 
-        if (MathF.Abs(localHitOffset.X) >= halfW * (1f - 2f * cfg.ToolEdgeZoneRatio))
+        if (MathF.Abs(localHitOffset.X) >= halfW * (1f - 2f * toolRatio))
             return BlockContactKind.ToolEdge;
 
         return BlockContactKind.Stuff;
@@ -229,10 +266,13 @@ public static class BlockBrain
         Vec3 incomingVelocity,
         float blockStiffness,
         CourtSide blockerSide,
-        BlockTuning? tuning = null)
+        BlockTuning? tuning = null,
+        float? pressTiltDegrees = null,
+        float? softTouchTopZoneRatio = null,
+        float? toolEdgeZoneRatio = null)
     {
         var cfg = tuning ?? BlockTuning.Default;
-        var zoneKind = ClassifyBlockContact(localHitOffset, cfg);
+        var zoneKind = ClassifyBlockContact(localHitOffset, cfg, softTouchTopZoneRatio, toolEdgeZoneRatio);
         float inSpeed = incomingVelocity.Length();
         float intoBlockerCourtZ = (int)blockerSide; // +1 for TeamB, -1 for TeamA
 
@@ -274,7 +314,7 @@ public static class BlockBrain
         // 4. Stuff Block (solid center of strong hands): pressed sharply downward back into attacker's court!
         float backToAttackerZ = -intoBlockerCourtZ;
         float returnSpeed = MathF.Max(5.5f, inSpeed * cfg.StuffReturnSpeedRatio * stiffness);
-        float tiltRad = cfg.PressTiltDegrees * (MathF.PI / 180f);
+        float tiltRad = (pressTiltDegrees ?? cfg.PressTiltDegrees) * (MathF.PI / 180f);
         var stuffVel = new Vec3(
             incomingVelocity.X * 0.35f + localHitOffset.X * 3.0f,
             -MathF.Max(3.2f, returnSpeed * MathF.Sin(tiltRad) + 2.2f),

@@ -28,6 +28,7 @@ public partial class MatchController : Node3D
     private readonly DumpToolTuning _dumpToolTuning = DumpToolTuning.Default;
     private readonly RallyTouchTracker _touches = new();
     private readonly Random _rng = new();
+    private StatScalingConfig _statScaling = StatScalingConfig.Default;
 
     private CourtBuilder _courtBuilder = null!;
     private VolleyballBody _ball = null!;
@@ -59,6 +60,9 @@ public partial class MatchController : Node3D
     private int _decoyPlayerIdx = -1;
     private float? _committedBlockX;
     private readonly List<int> _assignedBlockers = new();
+    private readonly Dictionary<int, float> _blockerTimingErrors = new();
+    private float _attackerTimingErrorSec;
+    private Vec3 _perceivedAttackSpot;
     private SynchronizedOffensePlan? _offensePlan;
     private AttackTempo _plannedTempo = AttackTempo.ThirdHigh;
     private QuickZone _plannedQuickZone = QuickZone.A;
@@ -94,6 +98,8 @@ public partial class MatchController : Node3D
 
     public override void _Ready()
     {
+        _statScaling = StatScalingConfig.LoadFromJsonFile(ProjectSettings.GlobalizePath("res://config/balance.json"));
+
         _courtBuilder = GetNode<CourtBuilder>("../CourtBuilder");
         _ball = GetNode<VolleyballBody>("../VolleyballBody");
         _ball.FloorHit += OnFloorHit;
@@ -178,7 +184,7 @@ public partial class MatchController : Node3D
             _ => TeamPresets.CreateHigh(CourtSide.TeamB, TeamComp.Balanced, "TEAM B HIGH")
         };
 
-        _match = new MatchState(_teamA, _teamB, CourtSide.TeamA, _rules, _staminaTuning);
+        _match = new MatchState(_teamA, _teamB, CourtSide.TeamA, _rules, _staminaTuning, _statScaling);
         _boxScore = new MatchBoxScore();
         _hud.SetRematchVisible(false);
 
@@ -204,7 +210,7 @@ public partial class MatchController : Node3D
         {
             var agent = new PlayerAgent();
             _agentsRoot.AddChild(agent);
-            agent.Initialize(team.Roster[i], team.Side, i, basePos[i].ToGodot(), color, _spec.Gravity, _blockTuning, states[i], _staminaTuning);
+            agent.Initialize(team.Roster[i], team.Side, i, basePos[i].ToGodot(), color, _spec.Gravity, _blockTuning, states[i], _staminaTuning, statScaling: _statScaling);
             agent.SetDebugHitboxVisible(_showHitboxes);
             agent.SetAiSightVisible(_showAiSight);
             list.Add(agent);
@@ -219,6 +225,8 @@ public partial class MatchController : Node3D
         _autoNextTimer = 0f;
         _touchCooldown = 0f;
         _assignedBlockers.Clear();
+        _blockerTimingErrors.Clear();
+        _attackerTimingErrorSec = 0f;
         _activePlayerIdx = -1;
         _secondaryReceiverIdx = -1;
         _decoyPlayerIdx = -1;
@@ -260,6 +268,7 @@ public partial class MatchController : Node3D
         {
             agents[i].SetFrontRow(_match.IsFrontRow(team.Side, i));
             agents[i].TeleportTo(basePos[i].ToGodot());
+            agents[i].ResetRallyJumpFlags();
             agents[i].RefreshProfile();
         }
     }
@@ -271,6 +280,8 @@ public partial class MatchController : Node3D
         ResetTeamPositions(_teamA, _agentsA);
         ResetTeamPositions(_teamB, _agentsB);
         _assignedBlockers.Clear();
+        _blockerTimingErrors.Clear();
+        _attackerTimingErrorSec = 0f;
         _debugVisuals.ClearFunnelOverlay();
         _decoyPlayerIdx = -1;
         _committedBlockX = null;
@@ -297,9 +308,13 @@ public partial class MatchController : Node3D
         serverAgent.OnHitBall();
 
         var liveDef = serverAgent.Def with { Stats = serverAgent.LiveState!.LiveStats };
+        var liveRecvTeam = new TeamDef(
+            recvTeam.Name,
+            recvTeam.Side,
+            recvAgents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
         var recvPositions = recvAgents.Select(a => a.GlobalPosition.ToCore()).ToList();
         var serveTarget = RallyBrain.ChooseServeTarget(
-            liveDef, servingSide, recvTeam, recvPositions, _spec, _rng, orders.ServeTarget, _serveTargetTuning);
+            liveDef, servingSide, liveRecvTeam, recvPositions, _spec, _rng, orders.ServeTarget, _serveTargetTuning);
         _wasSeamServe = serveTarget.Kind == ServeTargetKind.Seam;
 
         if (serveTarget.Kind != ServeTargetKind.Balanced)
@@ -321,7 +336,9 @@ public partial class MatchController : Node3D
             serverAgent.TriggerJump(asBlock: false);
         serverAgent.TriggerSpikeSwing();
 
-        float contactY = isJumpServe ? serverAgent.Profile.MaxReachHeight - 0.15f : serverAgent.Profile.StandingReach;
+        float contactY = isJumpServe
+            ? JumpTiming.ComputeAttackerStrikeApexY(serverAgent.Profile, serverAgent.RigConfig)
+            : serverAgent.Profile.StandingReach;
         var from = new Vec3(serveSpot.X, contactY, serveSpot.Z - (int)servingSide * 0.2f);
         var shot = RallyBrain.ComputeServe(
             liveDef, servingSide, _spec, _rng, orders: orders, fromPos: from,
@@ -331,7 +348,8 @@ public partial class MatchController : Node3D
             ? new Color(1.0f, 0.55f, 0.18f)
             : new Color(0.65f, 0.92f, 1.0f);
         _ball.Launch(from.ToGodot(), shot.ActualVelocity.ToGodot(), trailColor: serveTrail,
-            flightMode: shot.FlightMode, extraDownwardAccel: shot.ExtraDownwardAccel);
+            flightMode: shot.FlightMode, extraDownwardAccel: shot.ExtraDownwardAccel,
+            floatWobbleAccel: shot.FloatWobbleAccel);
         _touchCooldown = 0.25f;
 
         TransitionSideToBase(servingSide);
@@ -462,7 +480,11 @@ public partial class MatchController : Node3D
             perceivedSpots.Add(est?.EstimatedSpot);
         }
 
-        var coord = PlayerPerception.ResolveReceiverCoordination(team, positions, perceivedSpots, recoveries, _perceptionCfg);
+        var liveTeam = new TeamDef(
+            team.Name,
+            team.Side,
+            agents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
+        var coord = PlayerPerception.ResolveReceiverCoordination(liveTeam, positions, perceivedSpots, recoveries, _perceptionCfg);
         if (coord.PrimaryIndex < 0)
             return;
 
@@ -776,7 +798,8 @@ public partial class MatchController : Node3D
             _phase = RallyPhase.IncomingBall;
             float dumpErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), dumpShot, targetY: _spec.BallRadius);
             BeginLiveReceiveTracking(drawSimpleArc: false);
-            _perceptionTimer = _dumpToolTuning.SetterDumpDeceptionDelaySec;
+            var defTeamLiveStats = oppAgents.Select(a => a.LiveState!.LiveStats).ToList();
+            _perceptionTimer = PlayerPerception.ComputeSetterDumpDeceptionSec(liveSetter.Stats, defTeamLiveStats, _statScaling);
             _statusLine = $"{team.Name}: [T{_touches.TouchCount}] {setter.Def.Name} SETTER DUMP! (Err {dumpErr:F2}m)";
             _detailLine = $"Front-row setter spotted open pocket (clearance {dumpDecision.BlockerClearanceMeters:F1}m)!";
             UpdateHud();
@@ -825,7 +848,13 @@ public partial class MatchController : Node3D
             ? _tempoTuning.MinusTempoCooldownSec
             : _tempoTuning.StandardTempoCooldownSec;
 
-        var pred = BallTrajectory.PredictLanding(ballPos.ToCore(), shot.ActualVelocity, targetY: contactTarget.Y - 0.1f, gravity: _spec.Gravity);
+        // Derive attacker strike apex directly from rig FK + SwingFactor (zero hardcoded height offsets)
+        float strikeApexY = JumpTiming.ComputeAttackerStrikeApexY(attacker.Profile, attacker.RigConfig);
+        float setApexY = ballPos.Y + (shot.ActualVelocity.Y > 0f
+            ? (shot.ActualVelocity.Y * shot.ActualVelocity.Y) / (2f * _spec.Gravity)
+            : 0f);
+        float targetContactY = MathF.Min(strikeApexY, setApexY);
+        var pred = BallTrajectory.PredictLanding(ballPos.ToCore(), shot.ActualVelocity, targetY: targetContactY, gravity: _spec.Gravity);
         var intercept = pred?.Position ?? contactTarget;
         if (attacker.IsGrounded)
             attacker.SetMoveTarget(intercept.ToGodot(), applyReactionDelay: false);
@@ -841,12 +870,24 @@ public partial class MatchController : Node3D
                 agents[idx].SetMoveTarget(covPos.ToGodot(), applyReactionDelay: false);
         }
 
-        // Blockers do NOT receive the setter's secret intercept — they will read live ball velocity after release!
+        // Sample attacker's Time-to-Apex jump timing error ONCE per set (Wit + Stamina fatigue + Tempo)
+        _attackerTimingErrorSec = JumpTiming.SampleTimingErrorSec(liveAttacker.Stats, _plannedTempo, _rng, _statScaling);
+        _blockerTimingErrors.Clear();
+        _perceivedAttackSpot = atkSpot;
+
+        // Blockers do NOT receive the setter's secret intercept — Wit-vs-Wit delay governs how fast they read live ball velocity!
+        CourtSide defSideForRead = Opposite(_activeSide);
+        var oppFrontLiveStats = new List<PlayerStats>();
+        for (int i = 0; i < oppAgents.Count; i++)
+        {
+            if (_match.IsFrontRow(defSideForRead, i))
+                oppFrontLiveStats.Add(oppAgents[i].LiveState!.LiveStats);
+        }
         _hasReadLiveSetBall = false;
-        _setReadTimer = 0.05f;
+        _setReadTimer = PlayerPerception.ComputeSetReadDelaySec(liveSetter.Stats, oppFrontLiveStats, _statScaling);
         _attackerSwingCommitted = false;
 
-        float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: contactTarget.Y - 0.1f);
+        float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: targetContactY);
 
         _phase = RallyPhase.Attacking;
         string setDirLabel = setPlan.Direction == SetDirection.BackSet ? " BACK-SET" : "";
@@ -866,16 +907,21 @@ public partial class MatchController : Node3D
         if (_decoyPlayerIdx >= 0 && _match.IsFrontRow(_activeSide, _decoyPlayerIdx))
             approachingOpp.Add(atkAgents[_decoyPlayerIdx].GlobalPosition.ToCore());
 
+        var liveDefTeam = new TeamDef(
+            defTeam.Name,
+            defTeam.Side,
+            defAgents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
         var defPositions = defAgents.Select(a => a.GlobalPosition.ToCore()).ToList();
         var mbOrder = OrdersOf(defSide).MiddleBlock;
         var sight = PlayerPerception.EvaluateBlockerSight(
-            defTeam, defPositions,
+            liveDefTeam, defPositions,
             observedBallPos: null, observedBallVel: null,
             approachingOppFrontPositions: approachingOpp,
             court: _spec, mbOrder: mbOrder,
             ballReleasedBySetter: false, committedX: null,
             blockTuning: _blockTuning, perceptionConfig: _perceptionCfg,
-            isFrontRow: idx => _match.IsFrontRow(defSide, idx));
+            isFrontRow: idx => _match.IsFrontRow(defSide, idx),
+            scaling: _statScaling);
 
         _assignedBlockers.Clear();
         foreach (var b in sight.Assignments)
@@ -905,8 +951,13 @@ public partial class MatchController : Node3D
         var mbOrder = defOrders.MiddleBlock;
         Func<int, bool> defIsFront = idx => _match.IsFrontRow(defSide, idx);
 
+        var liveDefTeam = new TeamDef(
+            defTeam.Name,
+            defTeam.Side,
+            defAgents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
+
         var sight = PlayerPerception.EvaluateBlockerSight(
-            defTeam, defPositions,
+            liveDefTeam, defPositions,
             observedBallPos: ballPos.ToCore(),
             observedBallVel: ballVel.ToCore(),
             approachingOppFrontPositions: Array.Empty<Vec3>(),
@@ -914,15 +965,15 @@ public partial class MatchController : Node3D
             ballReleasedBySetter: true,
             committedX: _committedBlockX,
             blockTuning: _blockTuning, perceptionConfig: _perceptionCfg,
-            isFrontRow: defIsFront);
+            isFrontRow: defIsFront,
+            scaling: _statScaling);
 
         // Pair perceived attack location with emergent Block Funneling + Backcourt Digger lane shifts
-        float perceivedZ = (int)_activeSide * _spec.HalfLength * FormationConfig.Default.AttackTakeoffDepthRatio;
+        float perceivedZ = _plannedTempo == AttackTempo.BackRowPipe
+            ? (int)_activeSide * (_spec.AttackLineDistance + _spec.HalfLength * 0.10f)
+            : (int)_activeSide * _spec.HalfLength * FormationConfig.Default.AttackTakeoffDepthRatio;
         var perceivedAttackSpot = new Vec3(sight.PerceivedAttackX, 0f, perceivedZ);
-        var liveDefTeam = new TeamDef(
-            defTeam.Name,
-            defTeam.Side,
-            defAgents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
+        _perceivedAttackSpot = perceivedAttackSpot;
 
         var funnelPlan = BlockBrain.PlanFunnelDefense(
             liveDefTeam, defPositions, perceivedAttackSpot, _spec,
@@ -936,9 +987,13 @@ public partial class MatchController : Node3D
             if (b.ExtraReactionDelaySec > 0f) fakePenalties[b.PlayerIndex] = b.ExtraReactionDelaySec;
 
         _assignedBlockers.Clear();
+        _blockerTimingErrors.Clear();
         foreach (var b in funnelPlan.BlockerAssignments)
         {
             _assignedBlockers.Add(b.PlayerIndex);
+            _blockerTimingErrors[b.PlayerIndex] = JumpTiming.SampleTimingErrorSec(
+                defAgents[b.PlayerIndex].LiveState!.LiveStats, _plannedTempo, _rng, _statScaling);
+
             float extraDelay = fakePenalties.TryGetValue(b.PlayerIndex, out float fp)
                 ? MathF.Max(b.ExtraReactionDelaySec, fp)
                 : b.ExtraReactionDelaySec;
@@ -956,8 +1011,12 @@ public partial class MatchController : Node3D
         if (sight.WasFakedOut && sight.FakedBlockerIndex >= 0)
         {
             var faked = defAgents[sight.FakedBlockerIndex];
+            faked.MarkFakedOut();
             faked.SetCalloutTag("FAKED!", 1.05f);
-            _detailLine = $"{defTeam.Name}: {faked.Def.Name} FAKED OUT by Decoy! (+{_blockTuning.CommitFakePenaltySec:F2}s)";
+            float actualFakeSec = fakePenalties.TryGetValue(sight.FakedBlockerIndex, out float fp)
+                ? fp
+                : BlockBrain.ComputeCommitFakePenaltySec(faked.LiveState!.LiveStats, _statScaling);
+            _detailLine = $"{defTeam.Name}: {faked.Def.Name} FAKED OUT by Decoy! (+{actualFakeSec:F2}s)";
             UpdateHud();
         }
         else if (funnelPlan.Decision.Mode != FunnelMode.Neutral)
@@ -975,33 +1034,64 @@ public partial class MatchController : Node3D
         var tempoProfile = _tempoTuning.GetProfile(_plannedTempo);
         float horizDist = HorizontalDist(attacker.GlobalPosition, ballPos);
 
-        // Tempo-distinct jump load crouch & takeoff window (Minus already jumped before Touch 2)
+        // Time-to-Apex Attacker Jump Sync (t_peak vs t_ball with single-sample Wit+Fatigue+Tempo error & auto JumpLoad)
         float jumpDistThreshold = MathF.Max(1.25f, _spec.HalfWidth * tempoProfile.JumpTriggerHorizRatio);
         if (_plannedTempo != AttackTempo.MinusTempo && attacker.CanJump && !_wasMinusTempoWhiff)
         {
-            bool ballInAttackJumpHeight = ballPos.Y > 2.10f && ballPos.Y <= attacker.Profile.MaxReachHeight + 0.95f && ballVel.Y < 2.8f;
-            if (horizDist < jumpDistThreshold && ballInAttackJumpHeight)
+            var atkDecision = JumpTiming.EvaluateAttackerJump(
+                ballPos.ToCore(), ballVel.ToCore(),
+                horizDist, jumpDistThreshold,
+                attacker.Profile, _attackerTimingErrorSec,
+                _spec.Gravity, attacker.RigConfig);
+            if (atkDecision.ShouldJump)
             {
-                float broadJump = _plannedTempo == AttackTempo.BackRowPipe ? _tempoTuning.PipeBroadJumpImpulse : 0f;
+                float broadJump = _plannedTempo == AttackTempo.BackRowPipe ? attacker.Profile.PipeBroadJumpImpulse : 0f;
                 attacker.TriggerJump(asBlock: false, forwardImpulse: broadJump);
             }
-            else if (horizDist < jumpDistThreshold + 0.65f && ballPos.Y > 2.40f && ballPos.Y <= attacker.Profile.MaxReachHeight + 1.45f)
+            else if (atkDecision.ShouldLoadCrouch)
             {
                 attacker.TriggerJumpLoad();
             }
         }
 
-        // Pure Blocker AI: blockers cannot jump until Wit reaction / fake-out AND landing recovery finish,
-        // and wait until the ball approaches realistic strike height (or the hitter launches) instead of early pogo-jumping!
-        var (_, defAgents) = GetSide(Opposite(_activeSide));
-        if (ballPos.Y > 2.15f && ballVel.Y < 2.8f)
+        // Hybrid Time-to-Apex Blocker AI: Read blockers sync to t_ball + t_toNet; Commit MBs launch early & risk Decoy fakes!
+        // Only a faked-out fresh Elite can trigger the special DOUBLE JUMP! reflex rebound (max 1/rally).
+        CourtSide defSide = Opposite(_activeSide);
+        var (defTeam, defAgents) = GetSide(defSide);
+        var defMbOrder = OrdersOf(defSide).MiddleBlock;
+        bool decoyAirborne = _decoyPlayerIdx >= 0 && _decoyPlayerIdx < agents.Count && !agents[_decoyPlayerIdx].IsGrounded;
+        foreach (int bIdx in _assignedBlockers)
         {
-            foreach (int bIdx in _assignedBlockers)
+            var blocker = defAgents[bIdx];
+            if (!blocker.CanJump || blocker.IsReacting)
+                continue;
+
+            var blockerOrder = blocker.Def.Role == Role.MiddleBlocker ? defMbOrder : BlockOrder.Read;
+            bool cueAirborne = blockerOrder == BlockOrder.Commit ? (!attacker.IsGrounded || decoyAirborne) : !attacker.IsGrounded;
+            float errSec = _blockerTimingErrors.TryGetValue(bIdx, out float e) ? e : 0f;
+            Vec3 trackSpot = _hasReadLiveSetBall
+                ? _perceivedAttackSpot
+                : new Vec3(_committedBlockX ?? ballPos.X, 0f, (int)_activeSide * _spec.HalfLength * FormationConfig.Default.AttackTakeoffDepthRatio);
+
+            var blkDecision = JumpTiming.EvaluateBlockerJump(
+                ballPos.ToCore(), ballVel.ToCore(),
+                trackSpot, blocker.GlobalPosition.X, 1.85f,
+                blocker.Profile, blockerOrder, isAttackerAirborne: cueAirborne,
+                sampledTimingErrorSec: errSec, court: _spec,
+                blockTuning: _blockTuning, scaling: _statScaling);
+
+            if (blkDecision.ShouldJump)
             {
-                var blocker = defAgents[bIdx];
-                bool ballNearStrikeZone = ballPos.Y <= blocker.Profile.MaxReachHeight + 0.90f || !attacker.IsGrounded;
-                if (blocker.CanJump && !blocker.IsReacting && ballNearStrikeZone && MathF.Abs(blocker.GlobalPosition.X - ballPos.X) < 1.85f)
-                    blocker.TriggerJump(asBlock: true);
+                bool didDoubleJump = blocker.TriggerJump(asBlock: true);
+                if (didDoubleJump)
+                {
+                    _debugVisuals.SpawnDoubleJumpBurst(blocker.GlobalPosition);
+                    _detailLine = $"{defTeam.Name}: {blocker.Def.Name} DOUBLE JUMP! (Reflex Recovery)";
+                }
+            }
+            else if (blkDecision.ShouldLoadCrouch)
+            {
+                blocker.TriggerJumpLoad();
             }
         }
 
@@ -1164,6 +1254,8 @@ public partial class MatchController : Node3D
         ResetTeamPositions(_teamA, _agentsA);
         ResetTeamPositions(_teamB, _agentsB);
         _assignedBlockers.Clear();
+        _blockerTimingErrors.Clear();
+        _attackerTimingErrorSec = 0f;
 
         int wsIdx = _teamA.Roster.ToList().FindIndex(p => p.Role == Role.WingSpiker);
         if (wsIdx < 0) wsIdx = 0;
@@ -1186,11 +1278,12 @@ public partial class MatchController : Node3D
         _plannedTempo = AttackTempo.ThirdHigh;
 
         var atkSpot = Formations.AttackSpot(_teamA, wsIdx, _spec);
+        _perceivedAttackSpot = atkSpot;
         var attacker = _agentsA[wsIdx];
         attacker.TeleportTo(atkSpot.ToGodot());
 
         var defPositions = _agentsB.Select(a => a.GlobalPosition.ToCore()).ToList();
-        var plan = BlockBrain.PlanBlocks(_teamB, defPositions, atkSpot, _spec, BlockOrder.Read, isCommitPhase: false, _blockTuning);
+        var plan = BlockBrain.PlanBlocks(_teamB, defPositions, atkSpot, _spec, BlockOrder.Read, isCommitPhase: false, _blockTuning, scaling: _statScaling);
         foreach (var b in plan)
         {
             _assignedBlockers.Add(b.PlayerIndex);
@@ -1198,7 +1291,7 @@ public partial class MatchController : Node3D
         }
 
         var setFrom = Formations.SetterTargetZone(CourtSide.TeamA, _spec) with { Y = 2.2f };
-        var contactTarget = new Vec3(atkSpot.X, attacker.Profile.MaxReachHeight - _spec.BallRadius, atkSpot.Z);
+        var contactTarget = new Vec3(atkSpot.X, JumpTiming.ComputeAttackerStrikeApexY(attacker.Profile, attacker.RigConfig), atkSpot.Z);
         var (setVel, _) = BallTrajectory.SolveForApexHeight(setFrom, contactTarget, contactTarget.Y + 1.15f, _spec.Gravity);
 
         _ball.Launch(setFrom.ToGodot(), setVel.ToGodot(), trailColor: Colors.White);
@@ -1229,7 +1322,10 @@ public partial class MatchController : Node3D
             preImpactVelocity.ToCore(),
             blocker.Profile.BlockStiffness,
             blocker.Side,
-            _blockTuning);
+            _blockTuning,
+            pressTiltDegrees: blocker.Profile.BlockPressTiltDeg,
+            softTouchTopZoneRatio: blocker.Profile.SoftTouchTopZoneRatio,
+            toolEdgeZoneRatio: blocker.Profile.ToolEdgeZoneRatio);
 
         var kind = deflection.Kind;
         _match.RecordBlockMorale(blocker.Side, blocker.RosterIndex);

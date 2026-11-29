@@ -59,17 +59,21 @@ public readonly record struct PlayerStats(
     /// <summary>
     /// Converts the 5 Body Stats + Stamina/Morale directly into real-world 3D physical capabilities.
     /// </summary>
-    public PhysicalProfile ToPhysicalProfile()
+    public PhysicalProfile ToPhysicalProfile(StatScalingConfig? scaling = null)
     {
+        var cfg = scaling ?? StatScalingConfig.Default;
         var s = Clamped();
 
-        // Fatigue: full output above 40% stamina, degrades smoothly down to 0.78x at 0% stamina.
-        float freshFactor = System.Math.Clamp(s.StaminaRatio / 0.40f, 0f, 1f);
-        float fatigueScale = 0.78f + 0.22f * freshFactor;
-        float fatigueErrorMult = 1.0f + 0.65f * (1f - freshFactor);
+        // Fatigue: full output above FatigueThreshold, degrades smoothly down to FatigueMinScale at 0% stamina.
+        float freshFactor = cfg.FatigueThreshold > 0f
+            ? System.Math.Clamp(s.StaminaRatio / cfg.FatigueThreshold, 0f, 1f)
+            : 1f;
+        float fatigueScale = cfg.FatigueMinScale + (1f - cfg.FatigueMinScale) * freshFactor;
+        float fatigueErrorMult = 1.0f + cfg.FatigueMaxErrorMult * (1f - freshFactor);
 
-        // Morale nudge: subtle ±6% focus/explosiveness swing (0.5 = 1.0x)
-        float moraleScale = 1.0f + (s.Morale - 0.5f) * 0.12f;
+        // Morale nudge: subtle focus/explosiveness and precision swing (0.5 = 1.0x)
+        float moraleScale = 1.0f + (s.Morale - 0.5f) * cfg.MoralePhysicalSwing;
+        float moraleErrorMult = 1.0f - (s.Morale - 0.5f) * cfg.MoraleErrorConeSwing;
 
         static float Norm(float v) => (v - MinStat) / (MaxStat - MinStat);
 
@@ -81,41 +85,71 @@ public readonly record struct PlayerStats(
 
         float swing = s.SwingFactor;
         float depth = s.LoadDepthFactor;
+        float swingN = System.Math.Clamp((swing - 0.55f) / 0.45f, 0f, 1f);
+        float depthN = System.Math.Clamp((depth - 0.60f) / 0.40f, 0f, 1f);
 
         // Movement: Agility primary, Endurance supports sustained top pace
-        float maxRunSpeed = (4.2f + 2.2f * agiN + 0.4f * endN) * fatigueScale * moraleScale;
-        float acceleration = (14.0f + 10.0f * agiN) * fatigueScale;
+        float maxRunSpeed = (cfg.RunSpeedBase + cfg.RunSpeedAgiSpan * agiN + cfg.RunSpeedEndSpan * endN) * fatigueScale * moraleScale;
+        float acceleration = (cfg.AccelBase + cfg.AccelAgiSpan * agiN) * fatigueScale;
 
         // Jump: Strength (gated by Flexibility load depth) + Agility springiness
-        float jumpPower = (0.70f * strN * depth) + (0.30f * agiN);
-        float jumpHeight = (0.50f + 0.65f * jumpPower) * fatigueScale * moraleScale;
-        float standingReach = 2.15f;
+        float jumpPower = (cfg.JumpStrengthWeight * strN * depth) + (cfg.JumpAgilityWeight * agiN);
+        float jumpHeight = (cfg.JumpHeightBase + cfg.JumpHeightPowerSpan * jumpPower) * fatigueScale * moraleScale;
+        float standingReach = cfg.DefaultStandingReach;
 
         // Spike & Serve speed: Strength (gated by Flexibility swing range) + Agility whip
-        float strikePower = (0.78f * strN * swing) + (0.22f * agiN);
-        float maxSpikeSpeed = (15.0f + 13.0f * strikePower) * fatigueScale * moraleScale;
-        float maxServeSpeed = (13.0f + 11.0f * strikePower) * fatigueScale * moraleScale;
+        float strikePower = (cfg.StrikeStrengthWeight * strN * swing) + (cfg.StrikeAgilityWeight * agiN);
+        float maxSpikeSpeed = (cfg.SpikeSpeedBase + cfg.SpikeSpeedPowerSpan * strikePower) * fatigueScale * moraleScale;
+        float maxServeSpeed = (cfg.ServeSpeedBase + cfg.ServeSpeedPowerSpan * strikePower) * fatigueScale * moraleScale;
 
         // Touch precision & Dive: Flexibility + Agility control Error Cone & reach
-        float controlN = 0.65f * flexN + 0.35f * agiN;
-        float errorConeDeg = (11.0f - 8.5f * controlN) * fatigueErrorMult;
-        float diveReach = (1.10f + 0.55f * flexN + 0.30f * agiN) * fatigueScale;
+        float controlN = cfg.ControlFlexWeight * flexN + cfg.ControlAgiWeight * agiN;
+        float errorConeDeg = (cfg.ErrorConeBaseDeg - cfg.ErrorConeControlSpanDeg * controlN) * fatigueErrorMult * moraleErrorMult;
+        float diveReach = (cfg.DiveReachBase + cfg.DiveReachFlexSpan * flexN + cfg.DiveReachAgiSpan * agiN) * fatigueScale;
 
         // Block stiffness: Strength holds against heavy spikes, Endurance prevents arm collapse
-        float blockStiffness = 0.45f + 0.35f * strN + 0.15f * endN;
+        float blockStiffness = (cfg.BlockStiffnessBase + cfg.BlockStiffnessStrSpan * strN + cfg.BlockStiffnessEndSpan * endN) * fatigueScale;
 
         // Reaction delay: Wit governs how fast the player reads the setter/ball trajectory
-        float reactionDelaySec = 0.32f - 0.22f * witN;
+        float reactionDelaySec = (cfg.ReactionDelayBaseSec - cfg.ReactionDelayWitSpanSec * witN)
+            * (1f + cfg.ReactionFatiguePenaltyScale * (1f - freshFactor));
 
-        // Landing absorption & quick second jump: only fresh high-Agility + high-Flexibility athletes can quick re-jump!
+        // Landing absorption & faked-only DOUBLE JUMP!:
+        // Normal jumps ALWAYS enforce full LandingRecoverySec even for Elites (prevents cheesy pogo-jumping).
         float springN = 0.55f * agiN + 0.30f * flexN + 0.15f * endN;
-        bool canQuickRejump = s.Agility >= 80f && s.Flexibility >= 76f && s.StaminaRatio >= 0.45f;
-        float landingRecoverySec = canQuickRejump
-            ? (0.34f - 0.12f * springN)
-            : (0.84f - 0.30f * springN) * (1f + 0.35f * (1f - freshFactor));
-        float rejumpHeightScale = canQuickRejump
-            ? (0.78f + 0.14f * springN)
-            : 0.70f;
+        bool canQuickRejump = s.Agility >= cfg.QuickRejumpMinAgility
+            && s.Flexibility >= cfg.QuickRejumpMinFlexibility
+            && s.StaminaRatio >= cfg.QuickRejumpMinStaminaRatio;
+        float landingRecoverySec = (cfg.NormalLandingRecoveryBaseSec - cfg.NormalLandingRecoverySpringSpanSec * springN)
+            * (1f + cfg.LandingFatiguePenaltyScale * (1f - freshFactor));
+        float reflexRejumpRecoverySec = cfg.ReflexRejumpRecoveryBaseSec - cfg.ReflexRejumpRecoverySpringSpanSec * springN;
+        float reflexRejumpHeightScale = cfg.ReflexRejumpHeightBase + cfg.ReflexRejumpHeightSpringSpan * springN;
+        float rejumpHeightScale = canQuickRejump ? reflexRejumpHeightScale : 0.70f;
+
+        // Rig limb speeds & recovery durations
+        float fatigueDurMult = 1f + cfg.RigFatigueDurationPenaltyScale * (1f - freshFactor);
+        float blockSpreadDurationSec = (cfg.BlockSpreadBaseSec - cfg.BlockSpreadSpanSec * (0.60f * agiN + 0.40f * strN)) * fatigueDurMult;
+        float swingStrikeDurationSec = (cfg.SwingStrikeBaseSec - cfg.SwingStrikeSpanSec * (0.65f * agiN + 0.35f * swingN)) * fatigueDurMult;
+        float swingWindupDurationSec = (cfg.SwingWindupBaseSec - cfg.SwingWindupSpanSec * (0.60f * agiN + 0.40f * flexN)) * fatigueDurMult;
+        float swingFollowDurationSec = (cfg.SwingFollowBaseSec - cfg.SwingFollowSpanSec * (0.60f * agiN + 0.40f * flexN)) * fatigueDurMult;
+        float diveExtendDurationSec = (cfg.DiveExtendBaseSec - cfg.DiveExtendSpanSec * (0.55f * agiN + 0.45f * flexN)) * fatigueDurMult;
+        float diveRecoverySec = (cfg.DiveRecoveryBaseSec - cfg.DiveRecoverySpanSec * (0.50f * agiN + 0.50f * flexN)) * fatigueDurMult;
+        float jumpLoadLeadSec = (cfg.JumpLoadLeadBaseSec - cfg.JumpLoadLeadSpanSec * (0.65f * agiN + 0.35f * (1f - depthN))) * fatigueDurMult;
+
+        // Block press tilt & hand zone control
+        float blockPressTiltDeg = (cfg.BlockPressTiltMinDeg + (cfg.BlockPressTiltMaxDeg - cfg.BlockPressTiltMinDeg) * (0.60f * strN + 0.40f * flexN)) * fatigueScale;
+        float blockControlN = (0.55f * witN + 0.45f * flexN) * fatigueScale;
+        float toolEdgeZoneRatio = System.Math.Clamp(cfg.ToolEdgeZoneBaseRatio - cfg.ToolEdgeZoneSpanRatio * blockControlN, 0.08f, 0.22f);
+        float softTouchTopZoneRatio = System.Math.Clamp(cfg.SoftTouchTopZoneBaseRatio + cfg.SoftTouchTopZoneSpanRatio * blockControlN, 0.10f, 0.25f);
+
+        // Pipe broad jump & ball aerodynamics
+        float pipeBroadJumpImpulse = (cfg.PipeBroadJumpBaseImpulse + cfg.PipeBroadJumpSpanImpulse * (0.50f * strN * depth + 0.50f * agiN)) * fatigueScale;
+        float topspinScale = (cfg.TopspinMinScale + (cfg.TopspinMaxScale - cfg.TopspinMinScale) * (0.65f * strN + 0.35f * swingN)) * fatigueScale;
+        float floatWobbleScale = (cfg.FloatWobbleMinScale + (cfg.FloatWobbleMaxScale - cfg.FloatWobbleMinScale) * (0.60f * flexN + 0.40f * witN)) * fatigueScale;
+
+        // Endurance stamina economy
+        float staminaRecoveryScale = cfg.StaminaRecoveryMinScale + (cfg.StaminaRecoveryMaxScale - cfg.StaminaRecoveryMinScale) * endN;
+        float staminaDrainScale = cfg.StaminaDrainMaxScale - (cfg.StaminaDrainMaxScale - cfg.StaminaDrainMinScale) * endN;
 
         return new PhysicalProfile(
             MaxRunSpeed: maxRunSpeed,
@@ -133,7 +167,25 @@ public readonly record struct PlayerStats(
             LoadDepthFactor: depth,
             LandingRecoverySec: landingRecoverySec,
             CanQuickRejump: canQuickRejump,
-            RejumpHeightScale: rejumpHeightScale
+            RejumpHeightScale: rejumpHeightScale,
+            ReflexRejumpRecoverySec: reflexRejumpRecoverySec,
+            ReflexRejumpHeightScale: reflexRejumpHeightScale,
+            ReflexRejumpStaminaCostMult: cfg.ReflexRejumpStaminaCostMult,
+            BlockSpreadDurationSec: blockSpreadDurationSec,
+            SwingStrikeDurationSec: swingStrikeDurationSec,
+            SwingWindupDurationSec: swingWindupDurationSec,
+            SwingFollowDurationSec: swingFollowDurationSec,
+            DiveExtendDurationSec: diveExtendDurationSec,
+            DiveRecoverySec: diveRecoverySec,
+            JumpLoadLeadSec: jumpLoadLeadSec,
+            BlockPressTiltDeg: blockPressTiltDeg,
+            ToolEdgeZoneRatio: toolEdgeZoneRatio,
+            SoftTouchTopZoneRatio: softTouchTopZoneRatio,
+            PipeBroadJumpImpulse: pipeBroadJumpImpulse,
+            TopspinScale: topspinScale,
+            FloatWobbleScale: floatWobbleScale,
+            StaminaRecoveryScale: staminaRecoveryScale,
+            StaminaDrainScale: staminaDrainScale
         );
     }
 }
@@ -157,7 +209,25 @@ public readonly record struct PhysicalProfile(
     float LoadDepthFactor,
     float LandingRecoverySec = 0.60f,
     bool CanQuickRejump = false,
-    float RejumpHeightScale = 0.72f
+    float RejumpHeightScale = 0.72f,
+    float ReflexRejumpRecoverySec = 0.12f,
+    float ReflexRejumpHeightScale = 0.86f,
+    float ReflexRejumpStaminaCostMult = 1.50f,
+    float BlockSpreadDurationSec = 0.18f,
+    float SwingStrikeDurationSec = 0.14f,
+    float SwingWindupDurationSec = 0.18f,
+    float SwingFollowDurationSec = 0.20f,
+    float DiveExtendDurationSec = 0.22f,
+    float DiveRecoverySec = 0.55f,
+    float JumpLoadLeadSec = 0.16f,
+    float BlockPressTiltDeg = 42f,
+    float ToolEdgeZoneRatio = 0.14f,
+    float SoftTouchTopZoneRatio = 0.17f,
+    float PipeBroadJumpImpulse = 2.40f,
+    float TopspinScale = 1.0f,
+    float FloatWobbleScale = 1.0f,
+    float StaminaRecoveryScale = 1.0f,
+    float StaminaDrainScale = 1.0f
 )
 {
     public float MaxReachHeight => StandingReach + JumpHeight;

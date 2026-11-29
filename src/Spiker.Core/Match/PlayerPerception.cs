@@ -64,6 +64,46 @@ public static class PlayerPerception
     }
 
     /// <summary>
+    /// Computes how long defending front-row blockers take to read the setter's release direction,
+    /// pitting Setter.Wit against the defending blockers' live Wit and Stamina fatigue.
+    /// </summary>
+    public static float ComputeSetReadDelaySec(
+        PlayerStats setterLiveStats,
+        IReadOnlyList<PlayerStats> defendingFrontLiveStats,
+        StatScalingConfig? scaling = null)
+    {
+        var cfg = scaling ?? StatScalingConfig.Default;
+        var setter = setterLiveStats.Clamped();
+        float setterWitN = NormalizeWit(setter.Wit);
+        (float defWitN, float avgDefFatigue) = AverageDefenderWitAndFatigue(defendingFrontLiveStats, cfg);
+        float witDelta = setterWitN - defWitN;
+        float delay = cfg.SetReadBaseDelaySec
+            + witDelta * cfg.SetReadWitDeltaScaleSec
+            + avgDefFatigue * cfg.SetReadFatiguePenaltySec;
+        return System.Math.Clamp(delay, cfg.SetReadMinDelaySec, cfg.SetReadMaxDelaySec);
+    }
+
+    /// <summary>
+    /// Computes how long the defending team is frozen by a deceptive Touch-2 Setter Dump,
+    /// pitting Setter.Wit against the defending team's live Wit and Stamina fatigue.
+    /// </summary>
+    public static float ComputeSetterDumpDeceptionSec(
+        PlayerStats setterLiveStats,
+        IReadOnlyList<PlayerStats> defendingTeamLiveStats,
+        StatScalingConfig? scaling = null)
+    {
+        var cfg = scaling ?? StatScalingConfig.Default;
+        var setter = setterLiveStats.Clamped();
+        float setterWitN = NormalizeWit(setter.Wit);
+        (float defWitN, float avgDefFatigue) = AverageDefenderWitAndFatigue(defendingTeamLiveStats, cfg);
+        float witDelta = setterWitN - defWitN;
+        float deception = cfg.SetterDumpBaseDeceptionSec
+            + witDelta * cfg.SetterDumpWitDeltaScaleSec
+            + avgDefFatigue * cfg.SetterDumpFatiguePenaltySec;
+        return System.Math.Clamp(deception, cfg.SetterDumpMinDeceptionSec, cfg.SetterDumpMaxDeceptionSec);
+    }
+
+    /// <summary>
     /// Estimates where the ball will cross <paramref name="targetY"/> strictly from live (pos, vel)
     /// under standard gravity (ignoring hidden Topspin Magnus dip and Float wobble) plus distance-scaled Wit noise.
     /// </summary>
@@ -197,7 +237,8 @@ public static class PlayerPerception
         float? committedX,
         BlockTuning? blockTuning = null,
         PerceptionConfig? perceptionConfig = null,
-        Func<int, bool>? isFrontRow = null)
+        Func<int, bool>? isFrontRow = null,
+        StatScalingConfig? scaling = null)
     {
         var bCfg = blockTuning ?? BlockTuning.Default;
         var pCfg = perceptionConfig ?? PerceptionConfig.Default;
@@ -274,7 +315,8 @@ public static class PlayerPerception
             mbOrder,
             isCommitPhase: false,
             tuning: bCfg,
-            isFrontRow: isFrontRow);
+            isFrontRow: isFrontRow,
+            scaling: scaling);
 
         var finalPlan = new List<BlockAssignment>(rawPlan.Count);
         int fakedIdx = -1;
@@ -286,10 +328,14 @@ public static class PlayerPerception
                 if (wasFakedOut)
                 {
                     if (fakedIdx < 0) fakedIdx = b.PlayerIndex;
+                    float fakePenalty = BlockBrain.ResolveCommitFakePenaltySec(
+                        defTeam.Roster[b.PlayerIndex].Stats,
+                        blockTuning,
+                        scaling);
                     finalPlan.Add(b with
                     {
                         ApplyReactionDelay = true,
-                        ExtraReactionDelaySec = bCfg.CommitFakePenaltySec
+                        ExtraReactionDelaySec = fakePenalty
                     });
                 }
                 else
@@ -309,6 +355,27 @@ public static class PlayerPerception
         }
 
         return new BlockerSightPlan(finalPlan, wasFakedOut, fakedIdx, perceivedAttackX);
+    }
+
+    private static (float AvgWitNorm, float AvgFatigue) AverageDefenderWitAndFatigue(
+        IReadOnlyList<PlayerStats>? defenders,
+        StatScalingConfig cfg)
+    {
+        if (defenders == null || defenders.Count == 0)
+            return (0.5f, 0f);
+
+        float sumWitN = 0f;
+        float sumFatigue = 0f;
+        float threshold = MathF.Max(0.01f, cfg.FatigueThreshold);
+        for (int i = 0; i < defenders.Count; i++)
+        {
+            var s = defenders[i].Clamped();
+            sumWitN += NormalizeWit(s.Wit);
+            float fresh = System.Math.Clamp(s.StaminaRatio / threshold, 0f, 1f);
+            sumFatigue += 1f - fresh;
+        }
+        float invCount = 1f / defenders.Count;
+        return (sumWitN * invCount, sumFatigue * invCount);
     }
 
     private static float NormalizeWit(float wit) =>

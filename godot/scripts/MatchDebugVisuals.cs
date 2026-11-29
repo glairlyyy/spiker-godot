@@ -350,6 +350,43 @@ public partial class MatchDebugVisuals : Node3D
         tween.Chain().TweenCallback(Callable.From(() => fxRoot.QueueFree()));
     }
 
+    public void SpawnDoubleJumpBurst(Vector3 worldPos)
+    {
+        var fxRoot = new Node3D { GlobalPosition = new Vector3(worldPos.X, 0.06f, worldPos.Z) };
+        AddChild(fxRoot);
+
+        var burstColor = new Color(0.18f, 0.94f, 1.0f);
+        var ring = new MeshInstance3D
+        {
+            Mesh = new TorusMesh { InnerRadius = 0.28f, OuterRadius = 0.42f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = burstColor,
+                EmissionEnabled = true,
+                Emission = burstColor
+            }
+        };
+        fxRoot.AddChild(ring);
+
+        var lbl = new Label3D
+        {
+            Text = "DOUBLE JUMP!",
+            Position = new Vector3(0f, 1.85f, 0f),
+            Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            FontSize = 60,
+            OutlineSize = 12,
+            Modulate = new Color(1.0f, 0.92f, 0.28f)
+        };
+        fxRoot.AddChild(lbl);
+
+        var tween = CreateTween().SetParallel(true);
+        tween.TweenProperty(ring, "scale", new Vector3(3.4f, 1.0f, 3.4f), 0.36f);
+        tween.TweenProperty(lbl, "position:y", 2.75f, 0.95f);
+        tween.TweenProperty(lbl, "modulate:a", 0f, 0.95f);
+        tween.Chain().TweenCallback(Callable.From(() => fxRoot.QueueFree()));
+    }
+
     private void SyncVisibility()
     {
         bool show = ArcsVisible && _hasActiveArc;

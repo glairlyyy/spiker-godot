@@ -19,13 +19,16 @@ public sealed record AerodynamicsConfig(
 {
     public static readonly AerodynamicsConfig Default = new();
 
-    public float EffectiveGravity(float baseGravity, BallFlightMode mode, bool isSpike = false) =>
-        mode == BallFlightMode.Topspin
-            ? baseGravity + (isSpike ? SpikeMagnusDrop : JumpServeMagnusDrop)
-            : baseGravity;
+    public float EffectiveGravity(float baseGravity, BallFlightMode mode, bool isSpike = false, float topspinScale = 1.0f) =>
+        baseGravity + ExtraDownwardAccel(mode, isSpike, topspinScale);
 
-    public float ExtraDownwardAccel(BallFlightMode mode, bool isSpike = false) =>
+    public float ExtraDownwardAccel(BallFlightMode mode, bool isSpike = false, float topspinScale = 1.0f) =>
         mode == BallFlightMode.Topspin
-            ? (isSpike ? SpikeMagnusDrop : JumpServeMagnusDrop)
+            ? (isSpike ? SpikeMagnusDrop : JumpServeMagnusDrop) * System.Math.Max(0f, topspinScale)
+            : 0f;
+
+    public float EffectiveFloatWobbleAccel(BallFlightMode mode, float floatWobbleScale = 1.0f) =>
+        mode == BallFlightMode.Float
+            ? FloatWobbleAccel * System.Math.Max(0f, floatWobbleScale)
             : 0f;
 }

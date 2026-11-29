@@ -2,11 +2,15 @@
 
 ## Hard Rules (Non-Negotiable)
 
-1. **Dynamic & Data-Driven — Strictly NO Hardcoding:**
-   - Never scatter magic numbers (e.g. `0.85f`, `4.2f`, `72f`) inline inside logic or formation methods.
+1. **Dynamic & Data-Driven — Strictly NO Hardcoding (Inviolable Law):**
+   - **Never break established rules** in this file or [`docs/GAME-CONCEPT-DESIGN.md`](docs/GAME-CONCEPT-DESIGN.md).
+   - **Never hardcode or introduce fixed gameplay, timing, physics, or animation values** inline unless it is either:
+     - a **stat-scaling multiplier** centralized in `StatScalingConfig` / `godot/config/balance.json` (or an equivalent serializable tuning record), or
+     - a **genuinely static physical/FIVB constant** that does not scale with stats (e.g. `Gravity`, `BallRadius`, `NetHeight`, normalized `CourtSpec` ratios).
+   - Derive physical offsets from real geometry/physics first (e.g. rig FK hand apex height, ball flight time to net) rather than magic offsets.
    - Never hardcode roster indices (e.g. `playerIndex == 2` or `roster[0]`). Always resolve players dynamically by `Role`, role ordinal, or live court position.
    - Express spatial court positions as **normalized ratios (`0..1`) relative to `CourtSpec`** (`HalfWidth`, `HalfLength`, `NetHeight`, `AttackLineDistance`) so resizing the court scales everything automatically.
-   - Keep all gameplay, AI, and physics tuning parameters in centralized, serializable config records (`FormationConfig`, `MatchTuning`, `PhysicsTuning`, etc.) so they can be tweaked or loaded from JSON without editing logic.
+   - Always pass **`LiveState.LiveStats`** (with Stamina fatigue and Morale) into match physics, timing, perception, and recovery logic — never stale base `Def.Stats`.
 2. **Summarize & Ask First:**
    - Before implementing any new milestone or structural change, summarize the plan concisely and wait for the owner's confirmation.
 3. **Pure Core Architecture:**
@@ -18,8 +22,9 @@
    - Use the 5 Body Stats (`Strength`, `Agility`, `Endurance`, `Flexibility`, `Wit`) + 2 Match Bars (`Stamina`, `Morale`) directly. Do not reintroduce a legacy `power/def/speed/jump` indirection layer or a separate `HP` bar.
 6. **Emergent Techniques + Habit/Proficiency vs. Rare Element Skills:**
    - Normal volleyball techniques (Pipe, 1st-Tempo Quick, Tip, Tool, Jump Serve, Read/Commit) are **never** explicit RPG skill buttons. They emerge from real 3D physics, positioning, Body Stats, and trained **Habits/Proficiency**; the engine **recognizes** successful physical execution (`PIPE KILL!`, `STUFF BLOCK!`, `BLOCK OUT!`, `1ST TEMPO!`) to grant Morale and Element charge.
-   - Explicit **"Skills"** are reserved strictly for rare, life-force-costing **Element** abilities that briefly bend a real physical constraint on court.
-7. **Subagent Context Isolation & Zero-Wait Parallelism:**
-   - Every delegated subtask must run in **strictly isolated context**: provide a self-contained, line-level spec and an explicit disjoint file list so the subagent reads/edits only its assigned files (no broad repo scanning, no nested subagents).
-   - **No waiting between agents:** subagents must never wait on other subagents, and the master agent must never wait for one subagent to finish just to send instructions to the next subagent. Split work into independent, file-disjoint tracks and dispatch them upfront without serial handoff delays.
-   - **Only allowed waits:** waiting at the end to aggregate/summarize final results, or waiting on the final verify/push step.
+   - Explicit **"Skills"** are reserved strictly for rare, strictly gated moments (e.g. faked-only Elite `DOUBLE JUMP!`, and Phase 2 life-force-costing **Element** abilities that briefly bend a real physical constraint on court).
+7. **Subagent Context Isolation (With Rationale) & Zero-Wait Parallelism:**
+   - Every delegated subtask must run in **strictly isolated context**: provide a self-contained, contract-level & line-level spec and an explicit disjoint file list so the subagent reads/edits only its assigned files (no broad repo scanning, no nested subagents).
+   - **Never strip implementation rationale ("the why"):** even in isolated context, every subagent prompt MUST include the design/physics intent behind its changes so the worker handles edge cases faithfully without needing to inspect the whole codebase.
+   - **No waiting between agents:** subagents must never wait on other subagents, and the master agent must never wait for one subagent to finish just to send instructions to the next subagent. Split work into independent, file-disjoint tracks with pre-locked public contracts and dispatch all workers upfront concurrently.
+   - **Single Build Gate:** in a shared workspace, workers do not run concurrent `dotnet build` commands (avoiding MSBuild lock collisions); the master agent owns the single final build, test, verify, and push gate after aggregating worker completions.

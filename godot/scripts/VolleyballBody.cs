@@ -29,6 +29,7 @@ public partial class VolleyballBody : RigidBody3D
 
     private BallFlightMode _flightMode = BallFlightMode.Standard;
     private float _extraDownAccel;
+    private float _floatWobbleAccel;
     private float _wobblePhase;
     private float _flightElapsed;
 
@@ -152,7 +153,8 @@ public partial class VolleyballBody : RigidBody3D
         Vector3? angularVelocity = null,
         Color? trailColor = null,
         BallFlightMode flightMode = BallFlightMode.Standard,
-        float extraDownwardAccel = 0f)
+        float extraDownwardAccel = 0f,
+        float floatWobbleAccel = 0f)
     {
         Freeze = false;
         Sleeping = false;
@@ -163,6 +165,9 @@ public partial class VolleyballBody : RigidBody3D
 
         _flightMode = flightMode;
         _extraDownAccel = extraDownwardAccel;
+        _floatWobbleAccel = floatWobbleAccel > 0f
+            ? floatWobbleAccel
+            : (flightMode == BallFlightMode.Float ? _aero.FloatWobbleAccel : 0f);
         _flightElapsed = 0f;
         _wobblePhase = (float)(_rng.NextDouble() * Math.PI * 2.0);
 
@@ -194,6 +199,7 @@ public partial class VolleyballBody : RigidBody3D
         _reportedAntennaFault = false;
         _flightMode = BallFlightMode.Standard;
         _extraDownAccel = 0f;
+        _floatWobbleAccel = 0f;
         _prevPos = pos;
         _preImpactVelocity = Vector3.Zero;
         var xform = new Transform3D(Basis.Identity, pos);
@@ -211,6 +217,7 @@ public partial class VolleyballBody : RigidBody3D
         Sleeping = false;
         _flightMode = BallFlightMode.Standard;
         _extraDownAccel = 0f;
+        _floatWobbleAccel = 0f;
 
         var xform = new Transform3D(Basis.Identity, pos);
         GlobalTransform = xform;
@@ -253,14 +260,14 @@ public partial class VolleyballBody : RigidBody3D
             {
                 ApplyCentralForce(Vector3.Down * (Mass * _extraDownAccel));
             }
-            else if (_flightMode == BallFlightMode.Float)
+            else if (_flightMode == BallFlightMode.Float && _floatWobbleAccel > 0f)
             {
                 Vector3 horiz = new Vector3(LinearVelocity.X, 0f, LinearVelocity.Z);
                 if (horiz.LengthSquared() > 1f)
                 {
                     Vector3 sideDir = horiz.Normalized().Cross(Vector3.Up).Normalized();
                     float wave = MathF.Sin(_flightElapsed * _aero.FloatWobbleFrequencyRad + _wobblePhase);
-                    ApplyCentralForce(sideDir * (Mass * _aero.FloatWobbleAccel * wave));
+                    ApplyCentralForce(sideDir * (Mass * _floatWobbleAccel * wave));
                 }
             }
         }
