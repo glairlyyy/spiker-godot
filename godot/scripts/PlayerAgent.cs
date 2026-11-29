@@ -518,6 +518,9 @@ public partial class PlayerAgent : Node3D
                 RefreshLabel();
         }
 
+        if (_actionDelayTimer > 0f)
+            _actionDelayTimer = MathF.Max(0f, _actionDelayTimer - dt);
+
         if (_jumpCooldownTimer > 0f)
             _jumpCooldownTimer = MathF.Max(0f, _jumpCooldownTimer - dt);
 
@@ -534,7 +537,7 @@ public partial class PlayerAgent : Node3D
         var mateList = BuildTeammatePositions();
         if (IsGrounded)
         {
-            if (_reactionTimer <= 0f && _recoveryTimer <= 0f)
+            if (_reactionTimer <= 0f && _recoveryTimer <= 0f && _actionDelayTimer <= 0f)
             {
                 while (_moveWaypoints.Count > 0 && dist <= WaypointAdvanceDistMeters)
                 {
@@ -606,6 +609,7 @@ public partial class PlayerAgent : Node3D
                 // Normal landings enforce full stat-scaled LandingRecoverySec; only a faked-out fresh Elite triggers instant reflex crouch!
                 float cooldown = CanDoubleJumpNow ? Profile.ReflexRejumpRecoverySec : Profile.LandingRecoverySec;
                 _jumpCooldownTimer = cooldown;
+                _actionDelayTimer = MathF.Max(_actionDelayTimer, cooldown * _statScaling.LandingActionLockoutFraction);
                 _timeSinceLastLanding = 0f;
                 if (_recoveryTimer <= 0f)
                     SetPoseAction(PlayerPoseAction.JumpLoad, MathF.Min(Profile.JumpLoadLeadSec, cooldown * 0.85f));
