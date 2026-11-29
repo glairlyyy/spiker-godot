@@ -25,7 +25,7 @@ public partial class PlayerAgent : Node3D
 
     public Vector3 Velocity { get; private set; }
     public bool IsGrounded => GlobalPosition.Y <= 0.01f && Velocity.Y <= 0.01f;
-    public bool CanJump => IsGrounded && _jumpCooldownTimer <= 0f && _recoveryTimer <= 0f;
+    public bool CanJump => IsGrounded && _jumpCooldownTimer <= 0f && _recoveryTimer <= 0f && (_actionDelayTimer <= 0f || CanDoubleJumpNow);
     public bool IsBlocking { get; private set; }
     public bool IsFrontRow { get; private set; } = true;
     public bool WasFakedOut => _wasFakedOut;
@@ -33,7 +33,21 @@ public partial class PlayerAgent : Node3D
     public float TakeoffMomentum01 { get; private set; }
     public float CurrentApproachMomentum01 => JumpTiming.ComputeApproachMomentum01(
         new Vec3(Velocity.X, 0f, Velocity.Z), Side, Profile, _isCurvedApproach);
-    public float RecoveryRemainingSec => _recoveryTimer;
+    public float RecoveryRemainingSec
+    {
+        get
+        {
+            if (!IsGrounded)
+            {
+                float g = MathF.Max(0.1f, _gravity);
+                float h = MathF.Max(0f, GlobalPosition.Y);
+                float disc = Velocity.Y * Velocity.Y + 2f * g * h;
+                float tAir = (Velocity.Y + MathF.Sqrt(MathF.Max(0f, disc))) / g;
+                return tAir + Profile.LandingRecoverySec * _statScaling.LandingActionLockoutFraction;
+            }
+            return MathF.Max(_recoveryTimer, _actionDelayTimer);
+        }
+    }
     public PlayerPoseAction PoseAction { get; private set; } = PlayerPoseAction.Idle;
     public bool IsSwingActive => PoseAction == PlayerPoseAction.SpikeSwing;
     public bool HasSwingFinished => PoseAction == PlayerPoseAction.SpikeFollowThrough;
@@ -55,6 +69,7 @@ public partial class PlayerAgent : Node3D
     private readonly Queue<Vector3> _moveWaypoints = new();
     private float _reactionTimer;
     private float _recoveryTimer;
+    private float _actionDelayTimer;
     private float _jumpCooldownTimer;
     private float _timeSinceLastLanding = 99f;
     private bool _wasAirborne;
@@ -232,10 +247,13 @@ public partial class PlayerAgent : Node3D
         RefreshLabel();
     }
 
-    public void TriggerPassPose(Vector3 towardBallPos)
+    public void TriggerPassPose(Vector3 towardBallPos, float incomingBallSpeedMps = 0f)
     {
+        RefreshProfile();
         FaceToward(towardBallPos);
-        SetPoseAction(PlayerPoseAction.PassPlatform, 0.28f);
+        float delay = Profile.ComputeReceiveRecoverySec(incomingBallSpeedMps, _statScaling);
+        _actionDelayTimer = MathF.Max(_actionDelayTimer, delay);
+        SetPoseAction(PlayerPoseAction.PassPlatform, MathF.Max(0.24f, delay));
     }
 
     public void TriggerSetPose()
@@ -434,6 +452,7 @@ public partial class PlayerAgent : Node3D
         Velocity = Vector3.Zero;
         _reactionTimer = 0f;
         _recoveryTimer = 0f;
+        _actionDelayTimer = 0f;
         _jumpCooldownTimer = 0f;
         _timeSinceLastLanding = 99f;
         _wasAirborne = false;

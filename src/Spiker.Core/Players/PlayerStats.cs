@@ -138,6 +138,8 @@ public readonly record struct PlayerStats(
         float swingFollowDurationSec = (cfg.SwingFollowBaseSec - cfg.SwingFollowSpanSec * (0.60f * agiN + 0.40f * flexN)) * fatigueDurMult;
         float diveExtendDurationSec = (cfg.DiveExtendBaseSec - cfg.DiveExtendSpanSec * (0.55f * agiN + 0.45f * flexN)) * fatigueDurMult;
         float diveRecoverySec = (cfg.DiveRecoveryBaseSec - cfg.DiveRecoverySpanSec * (0.50f * agiN + 0.50f * flexN)) * fatigueDurMult;
+        float softReceiveRecoverySec = (cfg.SoftReceiveRecoveryBaseSec - cfg.SoftReceiveRecoverySpanSec * (0.50f * agiN + 0.50f * flexN)) * fatigueDurMult;
+        float hardReceiveRecoverySec = (cfg.HardReceiveRecoveryBaseSec - cfg.HardReceiveRecoverySpanSec * (0.50f * agiN + 0.50f * flexN)) * fatigueDurMult;
         float jumpLoadLeadSec = (cfg.JumpLoadLeadBaseSec - cfg.JumpLoadLeadSpanSec * (0.65f * agiN + 0.35f * (1f - depthN))) * fatigueDurMult;
 
         // Block press tilt & hand zone control
@@ -206,7 +208,9 @@ public readonly record struct PlayerStats(
             ApproachJumpBonusRatio: approachJumpBonusRatio,
             StandingSpikeSpeedRatio: standingSpikeSpeedRatio,
             ApproachSpikeBonusRatio: approachSpikeBonusRatio,
-            WideArcApproachWidthRatio: wideArcApproachWidthRatio
+            WideArcApproachWidthRatio: wideArcApproachWidthRatio,
+            SoftReceiveRecoverySec: softReceiveRecoverySec,
+            HardReceiveRecoverySec: hardReceiveRecoverySec
         );
     }
 }
@@ -255,7 +259,9 @@ public readonly record struct PhysicalProfile(
     float ApproachJumpBonusRatio = 0.18f,
     float StandingSpikeSpeedRatio = 0.87f,
     float ApproachSpikeBonusRatio = 0.16f,
-    float WideArcApproachWidthRatio = 1.15f
+    float WideArcApproachWidthRatio = 1.15f,
+    float SoftReceiveRecoverySec = 0.18f,
+    float HardReceiveRecoverySec = 0.40f
 )
 {
     public float MaxReachHeight => StandingReach + JumpHeight;
@@ -264,4 +270,16 @@ public readonly record struct PhysicalProfile(
     /// Initial vertical velocity (m/s) required to reach JumpHeight under gravity.
     /// </summary>
     public float JumpVelocity(float gravity = 9.81f) => MathF.Sqrt(2f * gravity * JumpHeight);
+
+    /// <summary>
+    /// Computes post-receive action recovery delay interpolated smoothly between Soft Receive
+    /// (slow freeball/float) and Hard Receive (heavy spike dig) based on incoming ball speed.
+    /// </summary>
+    public float ComputeReceiveRecoverySec(float incomingSpeedMps, StatScalingConfig? scaling = null)
+    {
+        var cfg = scaling ?? StatScalingConfig.Default;
+        float span = MathF.Max(0.1f, cfg.HardReceiveSpeedMaxMps - cfg.HardReceiveSpeedMinMps);
+        float hard01 = System.Math.Clamp((incomingSpeedMps - cfg.HardReceiveSpeedMinMps) / span, 0f, 1f);
+        return SoftReceiveRecoverySec + (HardReceiveRecoverySec - SoftReceiveRecoverySec) * hard01;
+    }
 }

@@ -131,5 +131,13 @@
   "SetterWitPositiveThreshold": 68.0,
   "SetterAttackerMinClearanceOverNetMeters": 0.08,
   "SetterAttackerMinStaminaRatio": 0.25,
-  "SetterFatigueReadErrorScale": 0.75
+  "SetterFatigueReadErrorScale": 0.75,
+
+  "SoftReceiveRecoveryBaseSec": 0.22,
+  "SoftReceiveRecoverySpanSec": 0.08,
+  "HardReceiveRecoveryBaseSec": 0.48,
+  "HardReceiveRecoverySpanSec": 0.16,
+  "HardReceiveSpeedMinMps": 10.0,
+  "HardReceiveSpeedMaxMps": 22.0,
+  "LandingActionLockoutFraction": 0.55
 }

@@ -545,6 +545,9 @@ public partial class MatchController : Node3D
         {
             if (idx < 0 || idx >= agents.Count) continue;
             var cand = agents[idx];
+            // Airborne players or players absorbing landing/dive/receive impact cannot execute a receive
+            if (!cand.IsGrounded || cand.RecoveryRemainingSec > 0.05f)
+                continue;
             float bodyDist = HorizontalDist(cand.GlobalPosition, ballPos);
             float platformDist = cand.PassPlatformWorldPos.DistanceTo(ballPos);
             float standingHorizRadius = cand.RigConfig.PassPlatformHitRadiusMeters + 0.18f;
@@ -612,7 +615,7 @@ public partial class MatchController : Node3D
         if (wasDiving)
             receiver.TriggerDiveRecovery(ballPos);
         else
-            receiver.TriggerPassPose(ballPos);
+            receiver.TriggerPassPose(ballPos, ballVel.Length());
 
         receiver.OnHitBall();
         _passerIdx = contactIdx;

@@ -153,7 +153,16 @@ public sealed record StatScalingConfig(
     float SetterWitPositiveThreshold = 68f,
     float SetterAttackerMinClearanceOverNetMeters = 0.08f,
     float SetterAttackerMinStaminaRatio = 0.25f,
-    float SetterFatigueReadErrorScale = 0.75f
+    float SetterFatigueReadErrorScale = 0.75f,
+
+    // Action Recovery: Soft vs Hard Receive & Landing Impact Lockout
+    float SoftReceiveRecoveryBaseSec = 0.22f,
+    float SoftReceiveRecoverySpanSec = 0.08f,
+    float HardReceiveRecoveryBaseSec = 0.48f,
+    float HardReceiveRecoverySpanSec = 0.16f,
+    float HardReceiveSpeedMinMps = 10.0f,
+    float HardReceiveSpeedMaxMps = 22.0f,
+    float LandingActionLockoutFraction = 0.55f
 )
 {
     private static readonly JsonSerializerOptions ReadOptions = new()

@@ -311,4 +311,18 @@ public class AnthropometryAndSetterWitTests
         Assert.Equal(0, coord.PrimaryIndex);
         Assert.NotEqual(Role.Setter, team.Roster[coord.PrimaryIndex].Role);
     }
+
+    [Fact]
+    public void SoftVsHardReceiveRecovery_ScalesWithBallSpeedAndLiveStats()
+    {
+        var freshElite = new PlayerStats(80f, 92f, 85f, 90f, 85f, StaminaRatio: 1.0f).ToPhysicalProfile();
+        var tiredMed = new PlayerStats(60f, 55f, 60f, 55f, 60f, StaminaRatio: 0.15f).ToPhysicalProfile();
+
+        float eliteSoft = freshElite.ComputeReceiveRecoverySec(8f);
+        float eliteHard = freshElite.ComputeReceiveRecoverySec(23f);
+        float tiredHard = tiredMed.ComputeReceiveRecoverySec(23f);
+
+        Assert.True(eliteHard > eliteSoft + 0.12f);
+        Assert.True(tiredHard > eliteHard + 0.12f);
+    }
 }
