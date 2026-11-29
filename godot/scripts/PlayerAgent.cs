@@ -55,6 +55,8 @@ public partial class PlayerAgent : Node3D
     private BlockTuning _blockTuning = BlockTuning.Default;
     private StaminaTuning _staminaTuning = StaminaTuning.Default;
     private const float MinTeammateSpacingMeters = 1.15f;
+    private const float HardBodySpacingMeters = 0.64f;
+    private const float SidestepAvoidRadiusMeters = 1.35f;
     private const float WaypointAdvanceDistMeters = 0.48f;
 
     public void SetTeammates(IReadOnlyList<PlayerAgent> teammates) => _teammates = teammates;
@@ -379,9 +381,9 @@ public partial class PlayerAgent : Node3D
                 desiredVel = (toTarget / dist) * targetSpeed;
             }
 
-            // Gentle personal-space separation so teammates never stack on top of each other (skipped during net Double Block)
+            // Predictive tangential sidestep + personal-space separation so teammates smoothly walk around each other
             if (!IsBlocking && _teammates != null)
-                desiredVel += ComputeSeparation();
+                desiredVel += ComputeSeparation(desiredVel, isNearTarget: dist <= 0.18f);
 
             Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
             Vector3 nextHoriz = horizVel.MoveToward(desiredVel, Profile.Acceleration * dt);
@@ -398,6 +400,10 @@ public partial class PlayerAgent : Node3D
             vel.Y -= _gravity * dt;
 
         Vector3 nextPos = GlobalPosition + vel * dt;
+
+        // Hard shoulder-to-shoulder non-overlap guarantee so two agents never clip through each other at the net
+        if (_teammates != null)
+            nextPos = ResolveBodyOverlap(nextPos);
 
         float minNetClearance = 0.35f;
         if (Side == CourtSide.TeamA && nextPos.Z > -minNetClearance)
@@ -498,21 +504,68 @@ public partial class PlayerAgent : Node3D
         _rig.ApplyPose(pose, PoseAction, _blockTuning.PressTiltDegrees);
     }
 
-    private Vector3 ComputeSeparation()
+    private Vector3 ComputeSeparation(Vector3 desiredVel, bool isNearTarget)
     {
         if (_teammates == null) return Vector3.Zero;
-        Vector3 push = Vector3.Zero;
+        Vector3 steer = Vector3.Zero;
         foreach (var mate in _teammates)
         {
             if (mate == this) continue;
             Vector3 diff = new Vector3(GlobalPosition.X - mate.GlobalPosition.X, 0f, GlobalPosition.Z - mate.GlobalPosition.Z);
             float d = diff.Length();
-            if (d > 0.001f && d < MinTeammateSpacingMeters)
+            if (d >= SidestepAvoidRadiusMeters) continue;
+
+            Vector3 normal = d > 0.001f
+                ? diff / d
+                : new Vector3(RosterIndex < mate.RosterIndex ? -1f : 1f, 0f, 0f);
+
+            // 1. Predictive tangential sidestep when walking toward a teammate (avoids head-on chest bumps at the net!)
+            float closingSpeed = desiredVel.Dot(-normal);
+            if (closingSpeed > 0.25f)
             {
-                float strength = (MinTeammateSpacingMeters - d) / MinTeammateSpacingMeters;
-                push += (diff / d) * (strength * Profile.MaxRunSpeed * 0.65f);
+                float avoidFactor = (SidestepAvoidRadiusMeters - d) / SidestepAvoidRadiusMeters;
+                Vector3 tangent = new Vector3(-normal.Z, 0f, normal.X);
+                // Deterministic pass-side choice: step away from the net if both are near the net, else split by RosterIndex
+                float awayFromNetZ = (int)Side; // -1 for TeamA, +1 for TeamB
+                float sideSign = MathF.Abs(tangent.Z) > 0.25f
+                    ? (tangent.Z * awayFromNetZ >= 0f ? 1f : -1f)
+                    : (RosterIndex < mate.RosterIndex ? 1f : -1f);
+                steer += tangent * (sideSign * avoidFactor * MathF.Min(Profile.MaxRunSpeed * 0.85f, closingSpeed * 1.15f));
+            }
+
+            // 2. Smooth radial personal space (damped once safely outside HardBodySpacing while idle so players don't jitter)
+            float radialLimit = isNearTarget ? HardBodySpacingMeters * 1.25f : MinTeammateSpacingMeters;
+            if (d < radialLimit)
+            {
+                float strength = (radialLimit - d) / radialLimit;
+                float weight = isNearTarget ? 0.45f : 0.65f;
+                steer += normal * (strength * Profile.MaxRunSpeed * weight);
             }
         }
-        return push;
+        return steer;
+    }
+
+    private Vector3 ResolveBodyOverlap(Vector3 candidatePos)
+    {
+        if (_teammates == null) return candidatePos;
+        Vector3 pos = candidatePos;
+        foreach (var mate in _teammates)
+        {
+            if (mate == this) continue;
+            if (MathF.Abs(pos.Y - mate.GlobalPosition.Y) > 1.25f) continue;
+
+            float dx = pos.X - mate.GlobalPosition.X;
+            float dz = pos.Z - mate.GlobalPosition.Z;
+            float d = MathF.Sqrt(dx * dx + dz * dz);
+            if (d < HardBodySpacingMeters)
+            {
+                float nx = d > 0.001f ? dx / d : (RosterIndex < mate.RosterIndex ? -1f : 1f);
+                float nz = d > 0.001f ? dz / d : 0f;
+                float push = (HardBodySpacingMeters - d) * 0.52f;
+                pos.X += nx * push;
+                pos.Z += nz * push;
+            }
+        }
+        return pos;
     }
 }
