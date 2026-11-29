@@ -317,6 +317,7 @@ public partial class MatchController : Node3D
 
         if (isJumpServe)
             serverAgent.TriggerJump(asBlock: false);
+        serverAgent.TriggerSpikeSwing();
 
         float contactY = isJumpServe ? serverAgent.Profile.MaxReachHeight - 0.15f : serverAgent.Profile.StandingReach;
         var from = new Vec3(serveSpot.X, contactY, serveSpot.Z - (int)servingSide * 0.2f);
@@ -555,10 +556,14 @@ public partial class MatchController : Node3D
         foreach (int idx in candidates)
         {
             if (idx < 0 || idx >= agents.Count) continue;
-            float d = HorizontalDist(agents[idx].GlobalPosition, ballPos);
-            if (d <= agents[idx].Profile.DiveReach * 0.72f && d < contactDist)
+            var cand = agents[idx];
+            float bodyDist = HorizontalDist(cand.GlobalPosition, ballPos);
+            float platformDist = cand.PassPlatformWorldPos.DistanceTo(ballPos);
+            bool withinLimbHitbox = platformDist <= cand.RigConfig.PassPlatformHitRadiusMeters
+                || bodyDist <= cand.Profile.DiveReach * 0.72f;
+            if (withinLimbHitbox && bodyDist < contactDist)
             {
-                contactDist = d;
+                contactDist = bodyDist;
                 contactIdx = idx;
             }
         }
@@ -590,7 +595,9 @@ public partial class MatchController : Node3D
         var receiver = agents[contactIdx];
         bool wasDiving = contactDist > 0.75f;
         if (wasDiving)
-            receiver.TriggerDiveRecovery();
+            receiver.TriggerDiveRecovery(ballPos);
+        else
+            receiver.TriggerPassPose(ballPos);
 
         receiver.OnHitBall();
         _passerIdx = contactIdx;
@@ -681,12 +688,15 @@ public partial class MatchController : Node3D
 
         var (team, agents) = GetSide(_activeSide);
         var setter = agents[_setterIdx];
-        if (HorizontalDist(setter.GlobalPosition, ballPos) > setter.Profile.DiveReach * 0.85f)
+        bool inSetHands = setter.SetHandsWorldPos.DistanceTo(ballPos) <= setter.RigConfig.SetHandsHitRadiusMeters
+            || HorizontalDist(setter.GlobalPosition, ballPos) <= setter.Profile.DiveReach * 0.85f;
+        if (!inSetHands)
             return;
 
         if (!TryRecordTouchOrFault(_activeSide, _setterIdx, ballPos))
             return;
 
+        setter.TriggerSetPose();
         setter.OnHitBall();
         var liveSetter = setter.Def with { Stats = setter.LiveState!.LiveStats };
 
@@ -962,13 +972,19 @@ public partial class MatchController : Node3D
         var tempoProfile = _tempoTuning.GetProfile(_plannedTempo);
         float horizDist = HorizontalDist(attacker.GlobalPosition, ballPos);
 
-        // Tempo-distinct jump trigger window (Minus already jumped before Touch 2)
+        // Tempo-distinct jump load crouch & takeoff window (Minus already jumped before Touch 2)
         float jumpDistThreshold = MathF.Max(1.25f, _spec.HalfWidth * tempoProfile.JumpTriggerHorizRatio);
-        if (_plannedTempo != AttackTempo.MinusTempo && attacker.IsGrounded
-            && horizDist < jumpDistThreshold && ballPos.Y > 2.10f && ballVel.Y < 2.8f)
+        if (_plannedTempo != AttackTempo.MinusTempo && attacker.IsGrounded)
         {
-            float broadJump = _plannedTempo == AttackTempo.BackRowPipe ? _tempoTuning.PipeBroadJumpImpulse : 0f;
-            attacker.TriggerJump(asBlock: false, forwardImpulse: broadJump);
+            if (horizDist < jumpDistThreshold && ballPos.Y > 2.10f && ballVel.Y < 2.8f)
+            {
+                float broadJump = _plannedTempo == AttackTempo.BackRowPipe ? _tempoTuning.PipeBroadJumpImpulse : 0f;
+                attacker.TriggerJump(asBlock: false, forwardImpulse: broadJump);
+            }
+            else if (horizDist < jumpDistThreshold + 0.65f && ballPos.Y > 2.40f)
+            {
+                attacker.TriggerJumpLoad();
+            }
         }
 
         // Pure Blocker AI: blockers cannot jump until their Wit reaction / Commit fake-out timer finishes!
@@ -1012,8 +1028,10 @@ public partial class MatchController : Node3D
         }
 
         float maxContactVelY = isMinus ? 3.5f : 1.2f;
-        bool inHitWindow = horizDist <= hitHoriz
-            && ballPos.Y <= attacker.CurrentReachHeight + hitVertMargin
+        float strikeHandDist = attacker.StrikeHandWorldPos.DistanceTo(ballPos);
+        bool handContactReach = strikeHandDist <= attacker.RigConfig.SpikeHandHitRadiusMeters * 1.35f
+            || (horizDist <= hitHoriz && ballPos.Y <= attacker.CurrentReachHeight + hitVertMargin);
+        bool inHitWindow = handContactReach
             && ballPos.Y >= 1.0f
             && ballVel.Y <= maxContactVelY
             && !_wasMinusTempoWhiff;
@@ -1024,6 +1042,7 @@ public partial class MatchController : Node3D
                 return;
 
             _minusSwingEvaluated = true;
+            attacker.TriggerSpikeSwing();
             attacker.OnHitBall();
             var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
             var orders = OrdersOf(_activeSide);
@@ -1181,7 +1200,7 @@ public partial class MatchController : Node3D
         _isServeFlight = false;
         _deadBallNoPlay = false;
 
-        Vector3 localHit = blocker.BlockHandsBody.ToLocal(worldPos);
+        Vector3 localHit = blocker.GetBlockWallLocalHit(worldPos);
         var deflection = BlockBrain.ResolveBlockDeflection(
             localHit.ToCore(),
             preImpactVelocity.ToCore(),
@@ -1195,7 +1214,7 @@ public partial class MatchController : Node3D
 
         Vector3 outVel = deflection.OutgoingVelocity.ToGodot();
         float intoBlockerZ = (int)blocker.Side;
-        Vector3 handCenter = blocker.BlockHandsBody.GlobalPosition;
+        Vector3 handCenter = blocker.BlockWallCenterWorldPos;
         float clearOffset = _blockTuning.HandBoxThicknessMeters * 0.5f + _spec.BallRadius + 0.04f;
         Vector3 releasePos = kind == BlockContactKind.Stuff
             ? worldPos

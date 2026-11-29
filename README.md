@@ -27,7 +27,7 @@ Evolved from the JS/Three.js prototype (`glairlyyy/spiker`).
 - **`C`** — Cycle Team A's 4th Flex Role (`Balanced: 2 WS` / `TwinTowers: 2 MB` / `TwinSetter: 2 S`)
 - **`V`** — Cycle Camera Mode (`FreeOrbit` [default: Right-drag + Scroll zoom] / `Broadcast` / `BehindTeamA` / `NetSide`)
 - **`B`** — Cycle MB Block Order (`Read` / `Commit` / `StayBack`)
-- **`H`** — Toggle 3D Block Hand Debug Hitboxes
+- **`H`** — Toggle 3D Limb Debug Hitboxes (dual Left/Right Block Hands, Strike Hand, and Dive/Pass Platform)
 - **`S`** — Cycle Speed (`1.0x` / `0.5x` / `0.25x`)
 - **`T`** — Toggle Intended (cyan) vs Actual (red) Aim Arcs + Error Delta line
 - **`G`** — Toggle **AI Sight** (live Perceived Landing Ring, floor **Block Funnel** closed-cone/open-lane lines, and overhead tags: `MINE!`, `SEAM?`, `DECOY!`, `FAKED!`, `MINUS!`, `WHIFF!`, `SLIDE!`, `SYNC!`, `DUMP!`, `TOOL!`, `FUNNEL X/L`, `SEAM!/WEAK!/SHORT!`)

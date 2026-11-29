@@ -1,4 +1,5 @@
 using Godot;
+using Spiker.Core.Animation;
 using Spiker.Core.Court;
 using Spiker.Core.Match;
 using Spiker.Core.Math;
@@ -7,9 +8,9 @@ using Spiker.Core.Players;
 namespace Spiker.Godot;
 
 /// <summary>
-/// Physical capsule player agent driven directly by Spiker.Core.Players.PhysicalProfile:
-/// reaction delay (Wit), run speed &amp; acceleration (Agility/Endurance), jump velocity (Strength/Flexibility),
-/// and a real 3D Block Hand Hitbox (AnimatableBody3D) activated when jumping to block.
+/// Physical player agent driven directly by Spiker.Core.Players.PhysicalProfile and Spiker.Core.Animation.RigPoseSolver:
+/// articulated 12-joint arms/legs, SwingFactor backswing, LoadDepthFactor jump crouch, progressive Block arm spread
+/// with dual Left/Right Jolt Block Hand hitboxes, and outstretched Dive/Pass/Strike limb contact points.
 /// </summary>
 public partial class PlayerAgent : Node3D
 {
@@ -24,17 +25,26 @@ public partial class PlayerAgent : Node3D
     public bool IsBlocking { get; private set; }
     public bool IsFrontRow { get; private set; } = true;
     public float RecoveryRemainingSec => _recoveryTimer;
-    public AnimatableBody3D BlockHandsBody { get; private set; } = null!;
+    public PlayerPoseAction PoseAction { get; private set; } = PlayerPoseAction.Idle;
+    public RigConfig RigConfig { get; private set; } = RigConfig.Default;
 
-    private CollisionShape3D _blockCollider = null!;
-    private MeshInstance3D _blockVisual = null!;
-    private Node3D _bodyVisualRoot = null!;
+    public AnimatableBody3D BlockHandsBody => _rig.LeftBlockHandBody;
+    public Vector3 StrikeHandWorldPos => _rig.GetStrikeHandWorldPos();
+    public Vector3 PassPlatformWorldPos => _rig.GetPassPlatformWorldPos();
+    public Vector3 SetHandsWorldPos => _rig.GetSetHandsWorldPos();
+    public Vector3 BlockWallCenterWorldPos => _rig.GetBlockWallCenterWorldPos();
+
+    private ProceduralPlayerRig _rig = null!;
     private Label3D _overheadLabel = null!;
     private IReadOnlyList<PlayerAgent>? _teammates;
     private Vector3 _moveTarget;
     private readonly Queue<Vector3> _moveWaypoints = new();
     private float _reactionTimer;
     private float _recoveryTimer;
+    private float _poseHoldTimer;
+    private float _actionTimer;
+    private float _moveCyclePhase;
+    private float _facingYawRad;
     private float _gravity = 9.81f;
     private bool _debugHitboxVisible = true;
     private bool _aiSightVisible = true;
@@ -77,25 +87,30 @@ public partial class PlayerAgent : Node3D
         float gravity = 9.81f,
         BlockTuning? blockTuning = null,
         PlayerMatchState? liveState = null,
-        StaminaTuning? staminaTuning = null)
+        StaminaTuning? staminaTuning = null,
+        RigConfig? rigConfig = null)
     {
         Def = def;
         LiveState = liveState;
         _staminaTuning = staminaTuning ?? StaminaTuning.Default;
+        RigConfig = rigConfig ?? RigConfig.Default;
         Profile = (LiveState?.LiveStats ?? def.Stats).ToPhysicalProfile();
         Side = side;
         RosterIndex = rosterIndex;
         _gravity = gravity;
         _blockTuning = blockTuning ?? BlockTuning.Default;
+        _facingYawRad = DefaultNetFacingYaw();
 
         Name = def.Id;
         GlobalPosition = new Vector3(startPos.X, 0f, startPos.Z);
         _moveTarget = GlobalPosition;
 
         BuildVisuals(teamColor);
-        BuildBlockHands(teamColor);
         RefreshLabel();
+        UpdateRigPose(0f);
     }
+
+    private float DefaultNetFacingYaw() => Side == CourtSide.TeamA ? 0f : MathF.PI;
 
     public void SetFrontRow(bool isFrontRow)
     {
@@ -103,13 +118,49 @@ public partial class PlayerAgent : Node3D
         RefreshLabel();
     }
 
-    public void TriggerDiveRecovery()
+    public void TriggerDiveRecovery(Vector3? towardBallPos = null)
     {
-        // Faster recovery for higher Agility & Flexibility (0.38s..0.72s)
+        // Faster recovery for higher Agility & Flexibility (0.35s..0.72s)
         float agiFlexNorm = ((Def.Stats.Agility + Def.Stats.Flexibility) * 0.5f - PlayerStats.MinStat)
             / (PlayerStats.MaxStat - PlayerStats.MinStat);
         _recoveryTimer = Mathf.Clamp(0.72f - 0.34f * agiFlexNorm, 0.35f, 0.75f);
+        if (towardBallPos.HasValue)
+            FaceToward(towardBallPos.Value);
+
+        SetPoseAction(PlayerPoseAction.DiveReach, _recoveryTimer);
         RefreshLabel();
+    }
+
+    public void TriggerPassPose(Vector3 towardBallPos)
+    {
+        FaceToward(towardBallPos);
+        SetPoseAction(PlayerPoseAction.PassPlatform, 0.28f);
+    }
+
+    public void TriggerSetPose()
+    {
+        _facingYawRad = DefaultNetFacingYaw();
+        SetPoseAction(PlayerPoseAction.SetHands, 0.30f);
+    }
+
+    public void TriggerJumpLoad()
+    {
+        if (!IsGrounded || _recoveryTimer > 0f) return;
+        SetPoseAction(PlayerPoseAction.JumpLoad, 0.16f);
+    }
+
+    public void TriggerSpikeSwing()
+    {
+        _facingYawRad = DefaultNetFacingYaw();
+        SetPoseAction(PlayerPoseAction.SpikeSwing, RigConfig.SwingStrikeDurationSec + RigConfig.SwingFollowDurationSec);
+    }
+
+    public Vector3 GetBlockWallLocalHit(Vector3 worldHitPos)
+    {
+        // Transform hit point into character-local space centered on the spread dual-hand block wall
+        Vector3 wallCenterLocal = (_rig.LeftBlockHandBody.Position + _rig.RightBlockHandBody.Position) * 0.5f;
+        Vector3 hitLocal = _rig.ToLocal(worldHitPos);
+        return hitLocal - wallCenterLocal;
     }
 
     public void RefreshProfile()
@@ -127,29 +178,16 @@ public partial class PlayerAgent : Node3D
 
     private void BuildVisuals(Color teamColor)
     {
-        _bodyVisualRoot = new Node3D { Name = "BodyVisual" };
-        AddChild(_bodyVisualRoot);
-
-        var body = new MeshInstance3D
-        {
-            Mesh = new CapsuleMesh { Radius = 0.24f, Height = 1.45f },
-            Position = new Vector3(0f, 0.725f, 0f),
-            MaterialOverride = new StandardMaterial3D { AlbedoColor = teamColor, Roughness = 0.6f }
-        };
-        _bodyVisualRoot.AddChild(body);
-
-        var head = new MeshInstance3D
-        {
-            Mesh = new SphereMesh { Radius = 0.17f, Height = 0.34f },
-            Position = new Vector3(0f, 1.62f, 0f),
-            MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.95f, 0.88f, 0.80f), Roughness = 0.55f }
-        };
-        _bodyVisualRoot.AddChild(head);
+        _rig = new ProceduralPlayerRig { Name = "PlayerRig" };
+        AddChild(_rig);
+        _rig.Initialize(this, teamColor, Profile.BlockStiffness, RigConfig);
+        _rig.Rotation = new Vector3(0f, _facingYawRad, 0f);
+        _rig.SetDebugHitboxVisible(_debugHitboxVisible);
 
         _overheadLabel = new Label3D
         {
             Text = Def.Name,
-            Position = new Vector3(0f, 2.12f, 0f),
+            Position = new Vector3(0f, 2.22f, 0f),
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             FontSize = 38,
             OutlineSize = 8,
@@ -182,6 +220,11 @@ public partial class PlayerAgent : Node3D
                 "DECOY!" => new Color(0.35f, 0.90f, 1.0f),
                 "FAKED!" => new Color(1.0f, 0.36f, 0.22f),
                 "SEAM?" => new Color(1.0f, 0.92f, 0.28f),
+                "MINUS!" => new Color(1.0f, 0.88f, 0.18f),
+                "WHIFF!" => new Color(1.0f, 0.30f, 0.20f),
+                "SLIDE!" => new Color(0.95f, 0.45f, 1.0f),
+                "DUMP!" => new Color(1.0f, 0.78f, 0.16f),
+                "TOOL!" => new Color(1.0f, 0.72f, 0.22f),
                 _ => Colors.White
             };
             return;
@@ -194,61 +237,10 @@ public partial class PlayerAgent : Node3D
                 : Colors.White;
     }
 
-    private void BuildBlockHands(Color teamColor)
-    {
-        float tiltRad = Mathf.DegToRad(_blockTuning.PressTiltDegrees) * (int)Side;
-        float handCenterY = Profile.StandingReach - _blockTuning.HandBoxHeightMeters * 0.25f;
-        float forwardOffsetZ = -(int)Side * 0.18f;
-
-        BlockHandsBody = new AnimatableBody3D
-        {
-            Name = "BlockHands",
-            Position = new Vector3(0f, handCenterY, forwardOffsetZ),
-            Rotation = new Vector3(tiltRad, 0f, 0f),
-            SyncToPhysics = false,
-            PhysicsMaterialOverride = new PhysicsMaterial
-            {
-                Bounce = Profile.BlockStiffness,
-                Friction = 0.35f
-            }
-        };
-        BlockHandsBody.AddToGroup("block_hands");
-        BlockHandsBody.SetMeta("owner_agent", this);
-
-        var boxSize = new Vector3(
-            _blockTuning.HandBoxWidthMeters,
-            _blockTuning.HandBoxHeightMeters,
-            _blockTuning.HandBoxThicknessMeters
-        );
-
-        _blockCollider = new CollisionShape3D
-        {
-            Shape = new BoxShape3D { Size = boxSize },
-            Disabled = true
-        };
-        BlockHandsBody.AddChild(_blockCollider);
-
-        _blockVisual = new MeshInstance3D
-        {
-            Mesh = new BoxMesh { Size = boxSize },
-            MaterialOverride = new StandardMaterial3D
-            {
-                AlbedoColor = new Color(teamColor.R, teamColor.G, teamColor.B, 0.42f),
-                EmissionEnabled = true,
-                Emission = teamColor * 0.45f,
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
-            },
-            Visible = false
-        };
-        BlockHandsBody.AddChild(_blockVisual);
-
-        AddChild(BlockHandsBody);
-    }
-
     public void SetDebugHitboxVisible(bool visible)
     {
         _debugHitboxVisible = visible;
-        _blockVisual.Visible = IsBlocking && _debugHitboxVisible;
+        _rig?.SetDebugHitboxVisible(visible);
     }
 
     public bool IsReacting => _reactionTimer > 0f;
@@ -287,7 +279,9 @@ public partial class PlayerAgent : Node3D
         RefreshProfile();
         float zVel = Velocity.Z + -(int)Side * forwardImpulse;
         Velocity = new Vector3(Velocity.X, Profile.JumpVelocity(_gravity), zVel);
+        _facingYawRad = DefaultNetFacingYaw();
         SetBlockActive(asBlock);
+        SetPoseAction(asBlock ? PlayerPoseAction.BlockReach : PlayerPoseAction.SpikeWindup, 0f);
     }
 
     public void TeleportTo(Vector3 pos)
@@ -298,18 +292,36 @@ public partial class PlayerAgent : Node3D
         Velocity = Vector3.Zero;
         _reactionTimer = 0f;
         _recoveryTimer = 0f;
+        _poseHoldTimer = 0f;
+        _actionTimer = 0f;
         _calloutTag = "";
         _calloutTimer = 0f;
-        if (_bodyVisualRoot != null) _bodyVisualRoot.Rotation = Vector3.Zero;
+        _facingYawRad = DefaultNetFacingYaw();
+        PoseAction = PlayerPoseAction.Idle;
         SetBlockActive(false);
         RefreshLabel();
+        UpdateRigPose(0f);
+    }
+
+    private void SetPoseAction(PlayerPoseAction action, float holdDurationSec)
+    {
+        PoseAction = action;
+        _actionTimer = 0f;
+        _poseHoldTimer = holdDurationSec;
+    }
+
+    private void FaceToward(Vector3 worldPos)
+    {
+        float dx = worldPos.X - GlobalPosition.X;
+        float dz = worldPos.Z - GlobalPosition.Z;
+        if (dx * dx + dz * dz > 0.01f)
+            _facingYawRad = MathF.Atan2(dx, dz);
     }
 
     private void SetBlockActive(bool active)
     {
         IsBlocking = active;
-        _blockCollider.Disabled = !active;
-        _blockVisual.Visible = active && _debugHitboxVisible;
+        _rig?.SetBlockActive(active);
     }
 
     public float CurrentReachHeight => Profile.StandingReach + GlobalPosition.Y;
@@ -334,17 +346,12 @@ public partial class PlayerAgent : Node3D
         if (_recoveryTimer > 0f)
         {
             _recoveryTimer = MathF.Max(0f, _recoveryTimer - dt);
-            // Visual dive/roll tilt while recovering on the floor
-            float tilt = _recoveryTimer > 0f ? Mathf.DegToRad(58f) * -(int)Side : 0f;
-            if (_bodyVisualRoot != null)
-                _bodyVisualRoot.Rotation = new Vector3(Mathf.Lerp(_bodyVisualRoot.Rotation.X, tilt, dt * 14f), 0f, 0f);
             if (_recoveryTimer <= 0f)
                 RefreshLabel();
         }
-        else if (_bodyVisualRoot != null && MathF.Abs(_bodyVisualRoot.Rotation.X) > 0.01f)
-        {
-            _bodyVisualRoot.Rotation = new Vector3(Mathf.Lerp(_bodyVisualRoot.Rotation.X, 0f, dt * 14f), 0f, 0f);
-        }
+
+        if (_poseHoldTimer > 0f)
+            _poseHoldTimer = MathF.Max(0f, _poseHoldTimer - dt);
 
         Vector3 vel = Velocity;
 
@@ -406,6 +413,87 @@ public partial class PlayerAgent : Node3D
 
         GlobalPosition = nextPos;
         Velocity = vel;
+
+        UpdateRigPose(dt);
+    }
+
+    private void UpdateRigPose(float dt)
+    {
+        if (_rig == null) return;
+
+        float horizSpeed = MathF.Sqrt(Velocity.X * Velocity.X + Velocity.Z * Velocity.Z);
+        _actionTimer += dt;
+        _moveCyclePhase += dt * RigConfig.RunStrideFreqRad * System.Math.Clamp(horizSpeed / RigConfig.MinMaxRunSpeedRef, 0.2f, 1.35f);
+
+        // State machine transitions driven by live physical motion
+        if (_recoveryTimer > 0f)
+        {
+            if (PoseAction != PlayerPoseAction.DiveReach)
+                SetPoseAction(PlayerPoseAction.DiveReach, _recoveryTimer);
+        }
+        else if (IsBlocking)
+        {
+            if (PoseAction != PlayerPoseAction.BlockReach)
+                SetPoseAction(PlayerPoseAction.BlockReach, 0f);
+        }
+        else if (PoseAction == PlayerPoseAction.SpikeSwing)
+        {
+            if (_actionTimer >= RigConfig.SwingStrikeDurationSec)
+                SetPoseAction(PlayerPoseAction.SpikeFollowThrough, RigConfig.SwingFollowDurationSec);
+        }
+        else if (PoseAction == PlayerPoseAction.SpikeFollowThrough && _poseHoldTimer > 0f)
+        {
+            // Hold follow-through briefly after contact
+        }
+        else if (!IsGrounded)
+        {
+            if (PoseAction != PlayerPoseAction.SpikeWindup && PoseAction != PlayerPoseAction.Airborne)
+                SetPoseAction(PlayerPoseAction.Airborne, 0f);
+        }
+        else if (_poseHoldTimer > 0f && (PoseAction == PlayerPoseAction.PassPlatform || PoseAction == PlayerPoseAction.SetHands || PoseAction == PlayerPoseAction.JumpLoad))
+        {
+            // Hold active ground skill pose
+        }
+        else if (horizSpeed > 0.45f)
+        {
+            if (PoseAction != PlayerPoseAction.Run)
+                SetPoseAction(PlayerPoseAction.Run, 0f);
+        }
+        else
+        {
+            if (PoseAction != PlayerPoseAction.Idle)
+                SetPoseAction(PlayerPoseAction.Idle, 0f);
+        }
+
+        // Smooth facing yaw: face run direction while sprinting, face net when blocking/spiking/ready
+        float targetYaw = DefaultNetFacingYaw();
+        if (PoseAction == PlayerPoseAction.DiveReach || PoseAction == PlayerPoseAction.PassPlatform)
+            targetYaw = _facingYawRad;
+        else if (PoseAction == PlayerPoseAction.Run && horizSpeed > 0.65f)
+            targetYaw = MathF.Atan2(Velocity.X, Velocity.Z);
+
+        if (dt > 0f)
+            _facingYawRad = Mathf.LerpAngle(_facingYawRad, targetYaw, MathF.Min(1f, dt * 14f));
+        else
+            _facingYawRad = targetYaw;
+
+        _rig.Rotation = new Vector3(0f, _facingYawRad, 0f);
+
+        var poseInput = new RigPoseInput(
+            Action: PoseAction,
+            ActionElapsedSec: _actionTimer,
+            MoveCyclePhase: _moveCyclePhase,
+            HorizontalSpeed: horizSpeed,
+            VerticalVelocity: Velocity.Y,
+            FacingYawRad: _facingYawRad,
+            SwingFactor: Profile.SwingFactor,
+            LoadDepthFactor: Profile.LoadDepthFactor,
+            DiveReachMeters: Profile.DiveReach,
+            BlockPressTiltDeg: _blockTuning.PressTiltDegrees,
+            IsRightHanded: (RosterIndex % 2 == 0)
+        );
+        var pose = RigPoseSolver.Solve(poseInput, RigConfig);
+        _rig.ApplyPose(pose, PoseAction, _blockTuning.PressTiltDegrees);
     }
 
     private Vector3 ComputeSeparation()
