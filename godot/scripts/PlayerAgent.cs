@@ -700,6 +700,6 @@ public partial class PlayerAgent : Node3D
             HeadLookPitchRad: _lastFootwork.HeadLookPitchRad
         );
         var pose = RigPoseSolver.Solve(poseInput, RigConfig);
-        _rig.ApplyPose(pose, PoseAction, Profile.BlockPressTiltDeg);
+        _rig.ApplyPose(pose, PoseAction, Profile.BlockPressTiltDeg, dt);
     }
 }

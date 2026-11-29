@@ -92,16 +92,18 @@ public static class RigPoseSolver
         {
             case PlayerPoseAction.Idle:
             {
-                hipsY = cfg.HipsHeightMeters - 0.06f;
-                torsoX = 0.12f;
-                leftHipX = -0.22f;
-                rightHipX = -0.22f;
-                leftKneeX = 0.40f;
-                rightKneeX = 0.40f;
-                leftShoulderX = -0.45f;
-                rightShoulderX = -0.45f;
-                leftElbowX = -0.65f;
-                rightElbowX = -0.65f;
+                hipsY = cfg.HipsHeightMeters - 0.12f;
+                torsoX = 0.42f;
+                leftHipX = -0.34f;
+                rightHipX = -0.34f;
+                leftKneeX = 0.58f;
+                rightKneeX = 0.58f;
+                leftShoulderX = -0.25f;
+                rightShoulderX = -0.25f;
+                leftShoulderZ = -0.06f;
+                rightShoulderZ = 0.06f;
+                leftElbowX = -0.16f;
+                rightElbowX = -0.16f;
                 break;
             }
 
@@ -302,18 +304,18 @@ public static class RigPoseSolver
 
             case PlayerPoseAction.PassPlatform:
             {
-                hipsY = cfg.HipsHeightMeters - 0.16f;
-                torsoX = 0.32f;
-                leftShoulderX = -0.95f;
-                rightShoulderX = -0.95f;
-                leftShoulderZ = -0.22f;
-                rightShoulderZ = 0.22f;
-                leftElbowX = -0.08f;
-                rightElbowX = -0.08f;
-                leftHipX = -0.45f;
-                rightHipX = -0.45f;
-                leftKneeX = 0.75f;
-                rightKneeX = 0.75f;
+                hipsY = cfg.HipsHeightMeters - 0.17f;
+                torsoX = 0.52f;
+                leftShoulderX = -0.88f;
+                rightShoulderX = -0.88f;
+                leftShoulderZ = -0.16f;
+                rightShoulderZ = 0.16f;
+                leftElbowX = -0.10f;
+                rightElbowX = -0.10f;
+                leftHipX = -0.48f;
+                rightHipX = -0.48f;
+                leftKneeX = 0.82f;
+                rightKneeX = 0.82f;
                 break;
             }
 

@@ -494,30 +494,41 @@ public partial class ProceduralPlayerRig : Node3D
         return (body, collider, visual);
     }
 
-    public void ApplyPose(PlayerRigPose pose, PlayerPoseAction action, float blockPressTiltDeg)
+    private readonly Dictionary<int, Quaternion> _smoothedBoneRots = new();
+    private Vector3 _smoothedHipsPos;
+    private bool _hasSmoothedPose;
+
+    public void ApplyPose(PlayerRigPose pose, PlayerPoseAction action, float blockPressTiltDeg, float dt = 0f)
     {
         _currentPose = pose;
 
+        // Snappier blend for explosive contacts (swing/block/dive), smoother athletic transition for idle/pass/run
+        float blendRate = action is PlayerPoseAction.SpikeSwing or PlayerPoseAction.BlockReach or PlayerPoseAction.DiveReach
+            ? 20f
+            : 11f;
+        float t = (!_hasSmoothedPose || dt <= 0f) ? 1f : 1f - MathF.Exp(-blendRate * dt);
+        _hasSmoothedPose = true;
+
         if (_externalSkeleton != null)
         {
-            ApplyPoseToExternalSkeleton(pose);
+            ApplyPoseToExternalSkeleton(pose, t);
         }
         else if (_hips != null)
         {
-            _hips.Position = pose.HipsOffset.ToGodot();
-            _hips.Rotation = pose.HipsEulerRad.ToGodot();
-            _torso!.Rotation = pose.TorsoEulerRad.ToGodot();
-            _head!.Rotation = pose.HeadEulerRad.ToGodot();
+            _hips.Position = _hips.Position.Lerp(pose.HipsOffset.ToGodot(), t);
+            _hips.Rotation = LerpEuler(_hips.Rotation, pose.HipsEulerRad.ToGodot(), t);
+            _torso!.Rotation = LerpEuler(_torso.Rotation, pose.TorsoEulerRad.ToGodot(), t);
+            _head!.Rotation = LerpEuler(_head.Rotation, pose.HeadEulerRad.ToGodot(), t);
 
-            _leftShoulder!.Rotation = pose.LeftShoulderEulerRad.ToGodot();
-            _leftElbow!.Rotation = pose.LeftElbowEulerRad.ToGodot();
-            _rightShoulder!.Rotation = pose.RightShoulderEulerRad.ToGodot();
-            _rightElbow!.Rotation = pose.RightElbowEulerRad.ToGodot();
+            _leftShoulder!.Rotation = LerpEuler(_leftShoulder.Rotation, pose.LeftShoulderEulerRad.ToGodot(), t);
+            _leftElbow!.Rotation = LerpEuler(_leftElbow.Rotation, pose.LeftElbowEulerRad.ToGodot(), t);
+            _rightShoulder!.Rotation = LerpEuler(_rightShoulder.Rotation, pose.RightShoulderEulerRad.ToGodot(), t);
+            _rightElbow!.Rotation = LerpEuler(_rightElbow.Rotation, pose.RightElbowEulerRad.ToGodot(), t);
 
-            _leftHip!.Rotation = pose.LeftHipEulerRad.ToGodot();
-            _leftKnee!.Rotation = pose.LeftKneeEulerRad.ToGodot();
-            _rightHip!.Rotation = pose.RightHipEulerRad.ToGodot();
-            _rightKnee!.Rotation = pose.RightKneeEulerRad.ToGodot();
+            _leftHip!.Rotation = LerpEuler(_leftHip.Rotation, pose.LeftHipEulerRad.ToGodot(), t);
+            _leftKnee!.Rotation = LerpEuler(_leftKnee.Rotation, pose.LeftKneeEulerRad.ToGodot(), t);
+            _rightHip!.Rotation = LerpEuler(_rightHip.Rotation, pose.RightHipEulerRad.ToGodot(), t);
+            _rightKnee!.Rotation = LerpEuler(_rightKnee.Rotation, pose.RightKneeEulerRad.ToGodot(), t);
         }
 
         // Sync real dual Block Hand Jolt colliders directly to actual raised/spread hand positions!
@@ -535,42 +546,54 @@ public partial class ProceduralPlayerRig : Node3D
         _platformHitboxVisual.Visible = _debugHitboxesVisible && (action == PlayerPoseAction.PassPlatform || action == PlayerPoseAction.DiveReach);
     }
 
-    private void ApplyPoseToExternalSkeleton(PlayerRigPose pose)
+    private static Vector3 LerpEuler(Vector3 from, Vector3 to, float t) => new(
+        Mathf.LerpAngle(from.X, to.X, t),
+        Mathf.LerpAngle(from.Y, to.Y, t),
+        Mathf.LerpAngle(from.Z, to.Z, t));
+
+    private void ApplyPoseToExternalSkeleton(PlayerRigPose pose, float t)
     {
         var skel = _externalSkeleton!;
         if (_boneMap.TryGetValue("Hips", out int hipsIdx))
         {
             float crouchDeltaY = (pose.HipsOffset.Y - _cfg.HipsHeightMeters) / MathF.Max(0.1f, _externalModelScale);
-            skel.SetBonePosePosition(hipsIdx, _hipsRestPos + new Vector3(0f, crouchDeltaY, 0f));
+            Vector3 targetHips = _hipsRestPos + new Vector3(0f, crouchDeltaY, 0f);
+            _smoothedHipsPos = t >= 1f ? targetHips : _smoothedHipsPos.Lerp(targetHips, t);
+            skel.SetBonePosePosition(hipsIdx, _smoothedHipsPos);
         }
 
-        ApplyBoneEuler(skel, "Hips", pose.HipsEulerRad);
-        ApplyBoneEuler(skel, "Torso", pose.TorsoEulerRad);
-        ApplyBoneEuler(skel, "Head", pose.HeadEulerRad);
+        ApplyBoneEuler(skel, "Hips", pose.HipsEulerRad, t);
+        ApplyBoneEuler(skel, "Torso", pose.TorsoEulerRad, t);
+        ApplyBoneEuler(skel, "Head", pose.HeadEulerRad, t);
 
         // VRM 1.0 arms rest in T-pose (+X left, -X right) while Core pose assumes arms hanging down (-Y):
         // bring arms down by -PI/2 (left) / +PI/2 (right) around Z, then apply Core shoulder/elbow rotations.
         ApplyBoneQuat(skel, "LeftShoulder",
-            Quaternion.FromEuler(pose.LeftShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, -Mathf.Pi * 0.5f)));
+            Quaternion.FromEuler(pose.LeftShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, -Mathf.Pi * 0.5f)), t);
         ApplyBoneQuat(skel, "RightShoulder",
-            Quaternion.FromEuler(pose.RightShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, +Mathf.Pi * 0.5f)));
-        ApplyBoneQuat(skel, "LeftElbow", Quaternion.FromEuler(new Vector3(0f, +pose.LeftElbowEulerRad.X, 0f)));
-        ApplyBoneQuat(skel, "RightElbow", Quaternion.FromEuler(new Vector3(0f, -pose.RightElbowEulerRad.X, 0f)));
+            Quaternion.FromEuler(pose.RightShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, +Mathf.Pi * 0.5f)), t);
+        ApplyBoneQuat(skel, "LeftElbow", Quaternion.FromEuler(new Vector3(0f, +pose.LeftElbowEulerRad.X, 0f)), t);
+        ApplyBoneQuat(skel, "RightElbow", Quaternion.FromEuler(new Vector3(0f, -pose.RightElbowEulerRad.X, 0f)), t);
 
-        ApplyBoneEuler(skel, "LeftHip", pose.LeftHipEulerRad);
-        ApplyBoneEuler(skel, "LeftKnee", pose.LeftKneeEulerRad);
-        ApplyBoneEuler(skel, "RightHip", pose.RightHipEulerRad);
-        ApplyBoneEuler(skel, "RightKnee", pose.RightKneeEulerRad);
+        ApplyBoneEuler(skel, "LeftHip", pose.LeftHipEulerRad, t);
+        ApplyBoneEuler(skel, "LeftKnee", pose.LeftKneeEulerRad, t);
+        ApplyBoneEuler(skel, "RightHip", pose.RightHipEulerRad, t);
+        ApplyBoneEuler(skel, "RightKnee", pose.RightKneeEulerRad, t);
     }
 
-    private void ApplyBoneEuler(Skeleton3D skel, string key, Vec3 eulerRad) =>
-        ApplyBoneQuat(skel, key, Quaternion.FromEuler(eulerRad.ToGodot()));
+    private void ApplyBoneEuler(Skeleton3D skel, string key, Vec3 eulerRad, float t) =>
+        ApplyBoneQuat(skel, key, Quaternion.FromEuler(eulerRad.ToGodot()), t);
 
-    private void ApplyBoneQuat(Skeleton3D skel, string key, Quaternion delta)
+    private void ApplyBoneQuat(Skeleton3D skel, string key, Quaternion delta, float t)
     {
         if (!_boneMap.TryGetValue(key, out int idx))
             return;
-        skel.SetBonePoseRotation(idx, _boneRestRotations[idx] * delta);
+        Quaternion target = (_boneRestRotations[idx] * delta).Normalized();
+        Quaternion next = (t >= 1f || !_smoothedBoneRots.TryGetValue(idx, out Quaternion prev))
+            ? target
+            : prev.Slerp(target, t);
+        _smoothedBoneRots[idx] = next;
+        skel.SetBonePoseRotation(idx, next);
     }
 
     public void SetBlockActive(bool active)
