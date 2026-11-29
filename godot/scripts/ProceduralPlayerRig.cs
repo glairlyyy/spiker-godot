@@ -351,20 +351,32 @@ public partial class ProceduralPlayerRig : Node3D
 
     private void ApplyCelShaderToExternalMeshes(Node root)
     {
-        if (_celShader == null) return;
+        if (_outlineShader == null) return;
 
         if (root is MeshInstance3D mi && mi.Mesh != null)
         {
             int surfaceCount = mi.Mesh.GetSurfaceCount();
             for (int i = 0; i < surfaceCount; i++)
             {
-                // Preserve alpha-blended and alpha-scissor surfaces (eyes, brows, lashes, hair cards) on VRM models
-                if (mi.GetActiveMaterial(i) is not StandardMaterial3D std
-                    || std.Transparency != BaseMaterial3D.TransparencyEnum.Disabled)
+                if (mi.GetActiveMaterial(i) is not BaseMaterial3D baseMat)
+                    continue;
+                if (baseMat.Transparency == BaseMaterial3D.TransparencyEnum.Alpha)
+                    continue;
+
+                // Skip delicate facial detail cards (eyes, brows, lashes, mouth) so outlines never muddy the face
+                string matName = baseMat.ResourceName ?? "";
+                if (matName.Contains("Eye", StringComparison.OrdinalIgnoreCase)
+                    || matName.Contains("Brow", StringComparison.OrdinalIgnoreCase)
+                    || matName.Contains("Mouth", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
-                mi.SetSurfaceOverrideMaterial(i, CreateCelMaterial(std.AlbedoColor, std.AlbedoTexture));
+
+                var cloned = (BaseMaterial3D)baseMat.Duplicate();
+                var outline = new ShaderMaterial { Shader = _outlineShader };
+                outline.SetShaderParameter("outline_width", 0.0045f);
+                cloned.NextPass = outline;
+                mi.SetSurfaceOverrideMaterial(i, cloned);
             }
         }
 
