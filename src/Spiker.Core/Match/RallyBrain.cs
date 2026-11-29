@@ -23,10 +23,11 @@ public sealed record MatchTuning(
     float PipePickChance = 0.35f,
     float ShootMinSetterWit = 65f,
     float JumpServeMinStrength = 78f,
-    float JumpServeNetClearanceMeters = 0.36f,
-    float FloatServeNetClearanceMeters = 0.72f,
-    float SpikeNetClearanceMeters = 0.28f,
-    float ServeErrorConeMult = 0.68f,
+    float JumpServeNetClearanceMeters = 0.56f,
+    float FloatServeNetClearanceMeters = 0.82f,
+    float SpikeNetClearanceMeters = 0.42f,
+    float BackRowSpikeExtraNetClearanceMeters = 0.14f,
+    float ServeErrorConeMult = 0.62f,
     float LeaveOutMinMarginMeters = 0.30f,
     float LeaveOutMaxMarginMeters = 0.95f,
     float PassApexHeight = 4.5f,
@@ -306,15 +307,20 @@ public static class RallyBrain
         float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: false);
         float effGravity = court.Gravity + extraDown;
 
+        float habitMult = useJumpServe ? PlayerHabits.ErrorConeMultiplier(server.Habits.JumpServe) : 1.0f;
+        float coneMult = (useJumpServe ? cfg.ServeErrorConeMult * 1.10f : cfg.ServeErrorConeMult * 0.80f) * habitMult;
+        float coneDeg = prof.ErrorConeDeg * coneMult;
+
+        // Add physical ball-radius + small error-cone safety margin over the 8m+ distance to the net tape
+        float distToNet = MathF.Abs(from.Z);
+        float coneSafetyY = distToNet * MathF.Tan(coneDeg * 0.30f * (MathF.PI / 180f));
         float netClearance = isShortTactical
             ? sCfg.ShortServeNetClearanceMeters
             : (useJumpServe ? cfg.JumpServeNetClearanceMeters : cfg.FloatServeNetClearanceMeters);
-        float targetNetY = court.NetHeight + netClearance;
+        float targetNetY = court.NetHeight + court.BallRadius + netClearance + coneSafetyY;
         var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(from, aim, targetNetY, effGravity, prof.MaxServeSpeed);
 
-        float habitMult = useJumpServe ? PlayerHabits.ErrorConeMultiplier(server.Habits.JumpServe) : 1.0f;
-        float coneMult = (useJumpServe ? cfg.ServeErrorConeMult * 1.15f : cfg.ServeErrorConeMult * 0.80f) * habitMult;
-        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * coneMult, rng);
+        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, coneDeg, rng);
         return new ShotResult(idealVel, actualVel, aim, flightMode, extraDown);
     }
 
@@ -540,7 +546,8 @@ public static class RallyBrain
         float aimZ = oppSign * (minZ + (float)rng.NextDouble() * MathF.Max(0.5f, maxZ - minZ));
         var aim = new Vec3(aimX, court.BallRadius, aimZ);
 
-        float minNetClearY = court.NetHeight + cfg.SpikeNetClearanceMeters;
+        float minNetClearY = court.NetHeight + court.BallRadius + cfg.SpikeNetClearanceMeters
+            + (isBackRow ? cfg.BackRowSpikeExtraNetClearanceMeters : 0f);
 
         bool isHeavyTopspin = contactPos.Y >= court.NetHeight + court.BallRadius;
         var flightMode = isHeavyTopspin ? BallFlightMode.Topspin : BallFlightMode.Standard;
@@ -1004,7 +1011,7 @@ public static class RallyBrain
         var prof = setter.Stats.ToPhysicalProfile();
 
         var aim = targetSpot with { Y = court.BallRadius };
-        float netY = court.NetHeight + dCfg.SetterDumpNetClearanceMeters;
+        float netY = court.NetHeight + court.BallRadius + dCfg.SetterDumpNetClearanceMeters;
         var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(ballPos, aim, netY, court.Gravity, prof.MaxSpikeSpeed * 0.78f);
         float cone = prof.ErrorConeDeg * cfg.SetterErrorConeMult * PlayerHabits.ErrorConeMultiplier(setter.Habits.Tip);
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, cone, rng);
@@ -1250,7 +1257,7 @@ public static class RallyBrain
         float effGravity = court.Gravity + extraDown;
 
         // Pass cleanly through net height at outer hand height while descending into the in-bounds back corner!
-        float netPassY = System.Math.Clamp(toolAim.HandEdgeTarget.Y, court.NetHeight + cfg.SpikeNetClearanceMeters, court.NetHeight + 0.55f);
+        float netPassY = System.Math.Clamp(toolAim.HandEdgeTarget.Y, court.NetHeight + court.BallRadius + cfg.SpikeNetClearanceMeters, court.NetHeight + court.BallRadius + 0.58f);
         var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(
             contactPos, toolAim.FloorAimPoint, netPassY, effGravity, prof.MaxSpikeSpeed * cfg.SpikeSpeedUsageRatio);
 

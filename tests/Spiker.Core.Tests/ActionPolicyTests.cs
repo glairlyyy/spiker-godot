@@ -128,4 +128,33 @@ public class ActionPolicyTests
         Assert.Equal(ServeTargetKind.Seam, seam.Kind);
         Assert.True(seam.AimPoint.Z > court.AttackLineDistance, $"Back-row Seam serve should target behind 3m line (Z>{court.AttackLineDistance}), got Z={seam.AimPoint.Z:F2}");
     }
+
+    [Fact]
+    public void HighTierJumpServesAndSpikes_ReliablyClearPhysicalNetTape()
+    {
+        var court = CourtSpec.Default4v4;
+        var highTeam = TeamPresets.CreateHigh(CourtSide.TeamA);
+        var server = highTeam.Roster.First(p => p.Role == Role.WingSpiker);
+        var fromServe = Formations.ServeSpot(CourtSide.TeamA, court) with { Y = server.Stats.ToPhysicalProfile().MaxReachHeight - 0.15f };
+        var fromSpike = new Vec3(-2.4f, 2.95f, -1.1f);
+        float physicalTop = court.NetHeight + court.BallRadius;
+
+        int serveCleared = 0, spikeCleared = 0;
+        const int trials = 200;
+        for (int seed = 0; seed < trials; seed++)
+        {
+            var srv = RallyBrain.ComputeServe(server, CourtSide.TeamA, court, new Random(seed), orders: new TeamOrders(Serve: ServeOrder.Jump), fromPos: fromServe);
+            float tNetSrv = -fromServe.Z / srv.ActualVelocity.Z;
+            float yNetSrv = fromServe.Y + srv.ActualVelocity.Y * tNetSrv - 0.5f * (court.Gravity + srv.ExtraDownwardAccel) * tNetSrv * tNetSrv;
+            if (yNetSrv > physicalTop) serveCleared++;
+
+            var spk = RallyBrain.ComputeSpike(server, fromSpike, CourtSide.TeamA, court, new Random(seed));
+            float tNetSpk = -fromSpike.Z / spk.ActualVelocity.Z;
+            float yNetSpk = fromSpike.Y + spk.ActualVelocity.Y * tNetSpk - 0.5f * (court.Gravity + spk.ExtraDownwardAccel) * tNetSpk * tNetSpk;
+            if (yNetSpk > physicalTop) spikeCleared++;
+        }
+
+        Assert.True(serveCleared >= 186, $"Expected >=93% High Jump Serves to clear physical net tape ({physicalTop:F3}m), got {serveCleared}/{trials}");
+        Assert.True(spikeCleared >= 190, $"Expected >=95% High Spikes to clear physical net tape ({physicalTop:F3}m), got {spikeCleared}/{trials}");
+    }
 }
