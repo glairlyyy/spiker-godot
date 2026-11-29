@@ -1177,6 +1177,7 @@ public partial class MatchController : Node3D
         _lastAttackWasBackSet = false;
         _wasSeamServe = false;
         _wasMinusTempoWhiff = false;
+        _attackerSwingCommitted = false;
         _activeSide = CourtSide.TeamA;
         _attackerIdx = wsIdx;
         _plannedTempo = AttackTempo.ThirdHigh;
