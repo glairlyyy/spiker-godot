@@ -28,3 +28,11 @@
    - **Never strip implementation rationale ("the why"):** even in isolated context, every subagent prompt MUST include the design/physics intent behind its changes so the worker handles edge cases faithfully without needing to inspect the whole codebase.
    - **No waiting between agents:** subagents must never wait on other subagents, and the master agent must never wait for one subagent to finish just to send instructions to the next subagent. Split work into independent, file-disjoint tracks with pre-locked public contracts and dispatch all workers upfront concurrently.
    - **Single Build Gate:** in a shared workspace, workers do not run concurrent `dotnet build` commands (avoiding MSBuild lock collisions); the master agent owns the single final build, test, verify, and push gate after aggregating worker completions.
+8. **Strict One-Way AI Layering (`L0 Perception → L3 Decision → L2 Movement → L1 Foundation`):**
+   - All AI code in `src/Spiker.Core/AI/` MUST respect strict one-way namespace dependencies:
+     - `Spiker.Core.AI.Perception` (`L0`) MUST NEVER reference `Spiker.Core.AI.Foundation`, `Spiker.Core.AI.Movement`, or `Spiker.Core.AI.Decision`.
+     - `Spiker.Core.AI.Foundation` (`L1`) MUST NEVER reference `Spiker.Core.AI.Movement` or `Spiker.Core.AI.Decision`.
+     - `Spiker.Core.AI.Movement` (`L2`) MUST NEVER reference `Spiker.Core.AI.Decision`.
+     - `Spiker.Core.AI.Decision` (`L3`) is the sole orchestration layer (`AiMatchOrchestrator`) connecting perception, tactics, movement planners, and foundation motor contracts via shared immutable types in `Spiker.Core.AI` (`CourtSnapshot`, `AgentSnapshot`, `AgentIntent`, `DecisionTrace`).
+   - `Spiker.Godot` match scripts MUST delegate AI play-calling and intent generation to `AiMatchOrchestrator` rather than embedding ad-hoc tactical branching in Godot nodes.
+   - This invariant is enforced automatically by the static architecture guardrail test in `tests/Spiker.Core.Tests/AiLayeredPipelineTests.cs`.

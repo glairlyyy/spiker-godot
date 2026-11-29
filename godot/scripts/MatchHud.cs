@@ -20,15 +20,19 @@ public partial class MatchHud : CanvasLayer
     public event Action? HitboxToggled;
     public event Action? ArcToggled;
     public event Action? AiSightToggled;
+    public event Action? TraceToggled;
     public event Action? RematchRequested;
 
     private Label _scoreboardLabel = null!;
+    private PanelContainer _tracePanel = null!;
+    private Label _traceLabel = null!;
     private Button _serveOrderBtn = null!;
     private Button _spikeOrderBtn = null!;
     private Button _blockOrderBtn = null!;
     private Button _speedBtn = null!;
     private Button _cameraBtn = null!;
     private Button _aiSightBtn = null!;
+    private Button _traceBtn = null!;
     private Button _rematchBtn = null!;
 
     public override void _Ready()
@@ -45,6 +49,20 @@ public partial class MatchHud : CanvasLayer
         _scoreboardLabel.AddThemeColorOverride("font_color", Colors.White);
         topPanel.AddChild(_scoreboardLabel);
         AddChild(topPanel);
+
+        // Top-right VoiceBox Live AI Decision Trace Panel (toggled via [L])
+        _tracePanel = MakeVoiceBoxPanel(new Vector2(832, 16), 432);
+        _tracePanel.Visible = false;
+        _traceLabel = new Label
+        {
+            Text = "AI DECISION TRACE [L]\n(Waiting for rally...)",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            CustomMinimumSize = new Vector2(408, 0)
+        };
+        _traceLabel.AddThemeColorOverride("font_color", new Color(0.88f, 0.96f, 1.0f));
+        _traceLabel.AddThemeFontSizeOverride("font_size", 13);
+        _tracePanel.AddChild(_traceLabel);
+        AddChild(_tracePanel);
 
         // Bottom-left VoiceBox Tactical Role Orders Bar
         var barPanel = MakeVoiceBoxPanel(new Vector2(16, 646), 0);
@@ -91,6 +109,10 @@ public partial class MatchHud : CanvasLayer
         _aiSightBtn.Pressed += () => AiSightToggled?.Invoke();
         hbox.AddChild(_aiSightBtn);
 
+        _traceBtn = MakeVoiceBoxButton("Trace [L]: OFF");
+        _traceBtn.Pressed += () => TraceToggled?.Invoke();
+        hbox.AddChild(_traceBtn);
+
         _rematchBtn = MakeVoiceBoxButton("REMATCH", accent: true);
         _rematchBtn.Visible = false;
         _rematchBtn.Pressed += () => RematchRequested?.Invoke();
@@ -113,7 +135,10 @@ public partial class MatchHud : CanvasLayer
         string statusLine,
         string detailLine,
         string? boxScoreLine = null,
-        bool aiSightOn = true)
+        bool aiSightOn = true,
+        string? compactTraceLine = null,
+        string? fullTraceReport = null,
+        bool tracePanelOn = false)
     {
         _serveOrderBtn.Text = $"Serve: {ordersA.Serve}";
         _spikeOrderBtn.Text = $"Spike: {ordersA.SpikeAim}";
@@ -121,13 +146,21 @@ public partial class MatchHud : CanvasLayer
         _speedBtn.Text = $"Speed: {speedScale:0.##}x";
         _cameraBtn.Text = $"Cam [V]: {cameraMode}";
         _aiSightBtn.Text = aiSightOn ? "Sight [G]: ON" : "Sight [G]: OFF";
+        _traceBtn.Text = tracePanelOn ? "Trace [L]: ON" : "Trace [L]: OFF";
+
+        _tracePanel.Visible = tracePanelOn;
+        if (tracePanelOn && !string.IsNullOrEmpty(fullTraceReport))
+            _traceLabel.Text = $"AI DECISION TRACE [L]\n{fullTraceReport}";
 
         string extra = string.IsNullOrEmpty(boxScoreLine) ? "" : $"\n{boxScoreLine}";
+        string traceStrip = (aiSightOn && !string.IsNullOrEmpty(compactTraceLine))
+            ? $"\nAI FLOW: {compactTraceLine}"
+            : "";
         _scoreboardLabel.Text =
-            $"KILL LINE   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({teamAComp})  [V] Camera  [G] AI Sight\n" +
+            $"KILL LINE   [1] Med/Med  [2] High/High  [3] Med/High  [C] Flex ({teamAComp})  [V] Cam  [G] Sight  [L] Trace\n" +
             $"{teamA.Name} (ROT {match.RotationA + 1}/4)   {match.ScoreA}  —  {match.ScoreB}   {teamB.Name} (ROT {match.RotationB + 1}/4)\n" +
             $"{statusLine}\n" +
-            $"{detailLine}{extra}";
+            $"{detailLine}{extra}{traceStrip}";
     }
 
     private static PanelContainer MakeVoiceBoxPanel(Vector2 pos, float minWidth)

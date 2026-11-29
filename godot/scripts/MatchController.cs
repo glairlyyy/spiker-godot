@@ -1,4 +1,7 @@
 using Godot;
+using Spiker.Core.AI;
+using Spiker.Core.AI.Decision;
+using Spiker.Core.AI.Movement;
 using Spiker.Core.Animation;
 using Spiker.Core.Ball;
 using Spiker.Core.Court;
@@ -9,8 +12,8 @@ using Spiker.Core.Players;
 namespace Spiker.Godot;
 
 /// <summary>
-/// Clean match orchestration controller connecting Spiker.Core rules/AI to Godot 3D physics,
-/// delegating camera to MatchCameraController, visuals to MatchDebugVisuals, and UI to MatchHud.
+/// Thin Godot 3D execution bridge connecting Spiker.Core.AI.Decision.AiMatchOrchestrator (L0→L3→L2→L1)
+/// to Godot Jolt Physics, PlayerAgent rigs, MatchCameraController, MatchDebugVisuals, and MatchHud.
 /// </summary>
 public partial class MatchController : Node3D
 {
@@ -29,6 +32,7 @@ public partial class MatchController : Node3D
     private readonly RallyTouchTracker _touches = new();
     private readonly Random _rng = new();
     private StatScalingConfig _statScaling = StatScalingConfig.Default;
+    private AiMatchOrchestrator _ai = null!;
 
     private CourtBuilder _courtBuilder = null!;
     private VolleyballBody _ball = null!;
@@ -90,6 +94,7 @@ public partial class MatchController : Node3D
     private float _autoNextTimer;
     private bool _showHitboxes = true;
     private bool _showAiSight = true;
+    private bool _showTracePanel;
     private int _speedIndex;
     private static readonly float[] SpeedSteps = { 1.0f, 0.5f, 0.25f };
 
@@ -99,6 +104,17 @@ public partial class MatchController : Node3D
     public override void _Ready()
     {
         _statScaling = StatScalingConfig.LoadFromJsonFile(ProjectSettings.GlobalizePath("res://config/balance.json"));
+        _ai = new AiMatchOrchestrator(
+            court: _spec,
+            matchTuning: MatchTuning.Default,
+            blockTuning: _blockTuning,
+            perceptionConfig: _perceptionCfg,
+            tempoTuning: _tempoTuning,
+            funnelTuning: _funnelTuning,
+            serveTargetTuning: _serveTargetTuning,
+            dumpToolTuning: _dumpToolTuning,
+            rigConfig: RigConfig.Default,
+            statScaling: _statScaling);
 
         _courtBuilder = GetNode<CourtBuilder>("../CourtBuilder");
         _ball = GetNode<VolleyballBody>("../VolleyballBody");
@@ -138,6 +154,7 @@ public partial class MatchController : Node3D
         _hud.HitboxToggled += ToggleHitboxes;
         _hud.ArcToggled += ToggleTrajectory;
         _hud.AiSightToggled += ToggleAiSight;
+        _hud.TraceToggled += ToggleTracePanel;
         _hud.RematchRequested += () => LoadMatchup(_preset);
     }
 
@@ -164,6 +181,7 @@ public partial class MatchController : Node3D
             case Key.H: ToggleHitboxes(); break;
             case Key.T: ToggleTrajectory(); break;
             case Key.G: ToggleAiSight(); break;
+            case Key.L: ToggleTracePanel(); break;
             case Key.S: CycleSpeed(); break;
             case Key.V: CycleCamera(); break;
         }
@@ -297,8 +315,6 @@ public partial class MatchController : Node3D
         var servingSide = _match.ServingSide;
         var (servingTeam, servingAgents) = GetSide(servingSide);
         var recvSide = Opposite(servingSide);
-        var (recvTeam, recvAgents) = GetSide(recvSide);
-        var orders = OrdersOf(servingSide);
 
         int serverIdx = _match.CurrentServerIndex(servingSide);
         var serverAgent = servingAgents[serverIdx];
@@ -307,42 +323,19 @@ public partial class MatchController : Node3D
         serverAgent.TeleportTo(serveSpot.ToGodot());
         serverAgent.OnHitBall();
 
-        var liveDef = serverAgent.Def with { Stats = serverAgent.LiveState!.LiveStats };
-        var liveRecvTeam = new TeamDef(
-            recvTeam.Name,
-            recvTeam.Side,
-            recvAgents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
-        var recvPositions = recvAgents.Select(a => a.GlobalPosition.ToCore()).ToList();
-        var serveTarget = RallyBrain.ChooseServeTarget(
-            liveDef, servingSide, liveRecvTeam, recvPositions, _spec, _rng, orders.ServeTarget, _serveTargetTuning);
+        _ai.ClearTraces();
+        var serveDecision = _ai.DecideServe(BuildCourtSnapshot(servingSide), serverIdx, _rng);
+        var serveTarget = serveDecision.Target;
+        var shot = serveDecision.Shot;
+        var from = serveDecision.LaunchPosition;
         _wasSeamServe = serveTarget.Kind == ServeTargetKind.Seam;
 
-        if (serveTarget.Kind != ServeTargetKind.Balanced)
-        {
-            string serveTag = serveTarget.Kind switch
-            {
-                ServeTargetKind.Seam => "SEAM!",
-                ServeTargetKind.Weak => "WEAK!",
-                ServeTargetKind.Short => "SHORT!",
-                _ => ""
-            };
-            serverAgent.SetCalloutTag(serveTag, 1.15f);
-        }
+        if (!string.IsNullOrEmpty(serveDecision.CalloutTag))
+            serverAgent.SetCalloutTag(serveDecision.CalloutTag, 1.15f);
 
-        bool isJumpServe = serveTarget.Kind != ServeTargetKind.Short && (orders.Serve == ServeOrder.Jump
-            || (orders.Serve == ServeOrder.Auto && liveDef.Stats.Strength >= MatchTuning.Default.JumpServeMinStrength));
-
-        if (isJumpServe)
+        if (serveDecision.IsJumpServe)
             serverAgent.TriggerJump(asBlock: false);
         serverAgent.TriggerSpikeSwing();
-
-        float contactY = isJumpServe
-            ? JumpTiming.ComputeAttackerStrikeApexY(serverAgent.Profile, serverAgent.RigConfig)
-            : serverAgent.Profile.StandingReach;
-        var from = new Vec3(serveSpot.X, contactY, serveSpot.Z - (int)servingSide * 0.2f);
-        var shot = RallyBrain.ComputeServe(
-            liveDef, servingSide, _spec, _rng, orders: orders, fromPos: from,
-            targetDecision: serveTarget, serveTuning: _serveTargetTuning);
 
         Color serveTrail = shot.FlightMode == BallFlightMode.Topspin
             ? new Color(1.0f, 0.55f, 0.18f)
@@ -367,7 +360,7 @@ public partial class MatchController : Node3D
         BeginLiveReceiveTracking(drawSimpleArc: false);
 
         string targetNote = serveTarget.Kind != ServeTargetKind.Balanced ? $" [{serveTarget.Kind.ToString().ToUpper()}]" : "";
-        _statusLine = $"{servingTeam.Name}: {liveDef.Name} SERVES [{shot.FlightMode}]{targetNote} ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
+        _statusLine = $"{servingTeam.Name}: {serverAgent.Def.Name} SERVES [{shot.FlightMode}]{targetNote} ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
         UpdateHud();
     }
 
@@ -458,95 +451,55 @@ public partial class MatchController : Node3D
             return;
 
         var (team, agents) = GetSide(_activeSide);
-        float maxWit = 0f;
-        for (int i = 0; i < agents.Count; i++)
-        {
-            float w = agents[i].LiveState?.LiveStats.Wit ?? team.Roster[i].Stats.Wit;
-            if (w > maxWit) maxWit = w;
-        }
-        _perceptionTimer = PlayerPerception.SampleInterval(maxWit, _perceptionCfg);
-
-        Vec3 corePos = ballPos.ToCore();
-        Vec3 coreVel = ballVel.ToCore();
-        float targetY = ballPos.Y > 1.15f ? 1.05f : _spec.BallRadius;
-
-        var positions = new List<Vec3>(agents.Count);
-        var recoveries = new List<float>(agents.Count);
-        var perceivedSpots = new List<Vec3?>(agents.Count);
-
-        for (int i = 0; i < agents.Count; i++)
-        {
-            positions.Add(agents[i].GlobalPosition.ToCore());
-            recoveries.Add(agents[i].RecoveryRemainingSec);
-            float wit = agents[i].LiveState?.LiveStats.Wit ?? team.Roster[i].Stats.Wit;
-            // Real input: sample ONLY live (pos, vel) under standard gravity (Magnus dip & Float wobble are hidden!)
-            var est = PlayerPerception.EstimateBallLanding(corePos, coreVel, targetY, _spec.Gravity, wit, _rng, _perceptionCfg);
-            perceivedSpots.Add(est?.EstimatedSpot);
-        }
-
-        var liveTeam = new TeamDef(
-            team.Name,
-            team.Side,
-            agents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
-        var coord = PlayerPerception.ResolveReceiverCoordination(liveTeam, positions, perceivedSpots, recoveries, _perceptionCfg);
-        if (coord.PrimaryIndex < 0)
-            return;
-
-        int pIdx = coord.PrimaryIndex;
-        Vec3 primarySpot = perceivedSpots[pIdx] ?? perceivedSpots.First(s => s.HasValue)!.Value;
-        float primaryWit = agents[pIdx].LiveState?.LiveStats.Wit ?? team.Roster[pIdx].Stats.Wit;
-
-        // Perceived OUT judgment (can be fooled early by heavy Topspin dip, then corrected on later ticks!)
-        if (_touches.LastTouchSide != _activeSide)
-        {
-            var floorEst = PlayerPerception.EstimateBallLanding(corePos, coreVel, _spec.BallRadius, _spec.Gravity, primaryWit, _rng, _perceptionCfg);
-            if (floorEst.HasValue && RallyBrain.ShouldLeaveOutBall(floorEst.Value.EstimatedSpot, _spec, primaryWit))
-            {
-                _activePlayerIdx = -1;
-                _secondaryReceiverIdx = -1;
-                agents[pIdx].SetCalloutTag("OUT?", 0.35f);
-                _debugVisuals.UpdatePerceivedSpots(floorEst.Value.EstimatedSpot, null);
-                _detailLine = $"{team.Name}: {team.Roster[pIdx].Name} reads OUT — holding off!";
-                return;
-            }
-        }
-
         int prevPrimary = _activePlayerIdx;
         int prevSecondary = _secondaryReceiverIdx;
-        bool isFirstPick = prevPrimary < 0;
 
-        _activePlayerIdx = pIdx;
-        agents[pIdx].SetMoveTarget(primarySpot.ToGodot(), applyReactionDelay: isFirstPick);
+        var rec = _ai.DecideReceiveTracking(
+            BuildCourtSnapshot(), _rng,
+            previousPrimaryIndex: prevPrimary,
+            previousSecondaryIndex: prevSecondary,
+            rotationStep: _match.RotationOf(_activeSide));
 
-        // If a previous secondary chaser was released by a "MINE!" call, drift them back toward base
-        if (prevSecondary >= 0 && prevSecondary != coord.SecondaryIndex && prevSecondary != pIdx)
+        _perceptionTimer = rec.NextSampleIntervalSec;
+
+        if (rec.LeftAsOut)
         {
-            var basePos = Formations.GetBasePositions(team, _spec, _match.RotationOf(_activeSide));
-            agents[prevSecondary].SetMoveTarget(basePos[prevSecondary].ToGodot(), applyReactionDelay: false);
-            agents[prevSecondary].ClearCalloutTag();
+            _activePlayerIdx = -1;
+            _secondaryReceiverIdx = -1;
+            if (rec.PrimaryIndex >= 0 && rec.PrimaryIndex < agents.Count)
+                agents[rec.PrimaryIndex].SetCalloutTag("OUT?", 0.35f);
+            _debugVisuals.UpdatePerceivedSpots(rec.PrimarySpot, null);
+            _detailLine = $"{team.Name}: {(rec.PrimaryIndex >= 0 ? team.Roster[rec.PrimaryIndex].Name : "Receiver")} reads OUT — holding off!";
+            UpdateHud();
+            return;
         }
 
-        _secondaryReceiverIdx = coord.SecondaryIndex;
-        if (coord.IsSeamContested && coord.SecondaryIndex >= 0)
+        if (rec.PrimaryIndex < 0)
+            return;
+
+        _activePlayerIdx = rec.PrimaryIndex;
+        _secondaryReceiverIdx = rec.SecondaryIndex;
+        if (prevSecondary >= 0 && prevSecondary != rec.SecondaryIndex && prevSecondary != rec.PrimaryIndex && prevSecondary < agents.Count)
+            agents[prevSecondary].ClearCalloutTag();
+
+        ApplyAgentIntents(rec.Intents);
+
+        if (rec.IsSeamContested && rec.SecondaryIndex >= 0)
         {
-            int sIdx = coord.SecondaryIndex;
-            Vec3 secSpot = perceivedSpots[sIdx] ?? primarySpot;
-            agents[sIdx].SetMoveTarget(secSpot.ToGodot(), applyReactionDelay: isFirstPick);
-            agents[pIdx].SetCalloutTag("SEAM?", 0.45f);
-            agents[sIdx].SetCalloutTag("SEAM?", 0.45f);
-            _debugVisuals.UpdatePerceivedSpots(primarySpot, secSpot);
-            _detailLine = $"{team.Name}: SEAM confusion between {team.Roster[pIdx].Name} & {team.Roster[sIdx].Name}!";
+            _debugVisuals.UpdatePerceivedSpots(rec.PrimarySpot, rec.SecondarySpot);
+            _detailLine = $"{team.Name}: SEAM confusion between {team.Roster[rec.PrimaryIndex].Name} & {team.Roster[rec.SecondaryIndex].Name}!";
         }
         else
         {
-            if (!_mineAnnounced || prevPrimary != pIdx)
+            if (!_mineAnnounced || prevPrimary != rec.PrimaryIndex)
             {
                 _mineAnnounced = true;
-                agents[pIdx].SetCalloutTag("MINE!", 0.85f);
+                agents[rec.PrimaryIndex].SetCalloutTag("MINE!", 0.85f);
             }
-            _debugVisuals.UpdatePerceivedSpots(primarySpot, null);
-            _detailLine = $"{team.Name}: {team.Roster[pIdx].Name} calls MINE! (live sight)";
+            _debugVisuals.UpdatePerceivedSpots(rec.PrimarySpot, null);
+            _detailLine = $"{team.Name}: {team.Roster[rec.PrimaryIndex].Name} calls MINE! (live sight)";
         }
+        UpdateHud();
     }
 
     private bool TryRecordTouchOrFault(CourtSide side, int playerIndex, Vector3 pos)
@@ -645,58 +598,19 @@ public partial class MatchController : Node3D
         _setIsInSystem = inSystem;
         _estimatedTimeToSetSec = passPred?.Time ?? 0.90f;
 
-        var positions = agents.Select(a => a.GlobalPosition.ToCore()).ToList();
-        Func<int, bool> isFront = idx => _match.IsFrontRow(_activeSide, idx);
-        _setterIdx = RallyBrain.PickSetter(team, positions, _passerIdx, _spec, isFrontRow: isFront);
-        agents[_setterIdx].SetMoveTarget(setSpot.ToGodot(), applyReactionDelay: true);
-
-        // Full P1.8 Synchronized Offense Plan (Minus / 1st Quick A-B-C / Slide / 2nd Shoot / Back-Set / Pipe / 3rd High)
-        var liveTeam = new TeamDef(
-            team.Name,
-            team.Side,
-            agents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
-        var plan = RallyBrain.PlanSynchronizedOffense(
-            liveTeam, _setterIdx, setSpot, inSystem, _spec, _rng, tempoTuning: _tempoTuning, isFrontRow: isFront);
-
-        _offensePlan = plan;
-        _attackerIdx = plan.PrimaryAttackerIndex;
-        _plannedTempo = plan.PrimaryTempo;
-        _plannedQuickZone = plan.QuickZone;
-        _plannedSetDirection = plan.SetDirection;
-        _decoyPlayerIdx = -1;
+        // Structured AI Pipeline (L0→L3→L2): pick Setter + 6-tier synchronized offense + wide-arc/slide runways
+        var offense = _ai.DecidePostPassOffense(BuildCourtSnapshot(), _passerIdx, setSpot, inSystem, _rng);
+        _setterIdx = offense.SetterIndex;
+        _offensePlan = offense.Plan;
+        _attackerIdx = offense.Plan.PrimaryAttackerIndex;
+        _plannedTempo = offense.Plan.PrimaryTempo;
+        _plannedQuickZone = offense.Plan.QuickZone;
+        _plannedSetDirection = offense.Plan.SetDirection;
+        _decoyPlayerIdx = offense.DecoyPlayerIndex;
         _committedBlockX = null;
         _hasReadLiveSetBall = false;
 
-        foreach (var approach in plan.AllAttackerApproaches)
-        {
-            var agent = agents[approach.PlayerIndex];
-            agent.SetCurvedApproach(approach.Tempo == AttackTempo.Slide);
-            agent.SetMoveWaypoints(approach.Waypoints, applyReactionDelay: false);
-
-            if (approach.IsPrimary)
-            {
-                string primaryTag = approach.Tempo switch
-                {
-                    AttackTempo.MinusTempo => "MINUS!",
-                    AttackTempo.Slide => "SLIDE!",
-                    AttackTempo.FirstQuick => $"QUICK {approach.Zone}",
-                    AttackTempo.BackRowPipe => "PIPE!",
-                    _ => approach.Direction == SetDirection.BackSet ? "BACK-SET" : (inSystem ? "SYNC!" : "")
-                };
-                if (!string.IsNullOrEmpty(primaryTag))
-                    agent.SetCalloutTag(primaryTag, 1.35f);
-            }
-            else if (inSystem && isFront(approach.PlayerIndex) && team.Roster[approach.PlayerIndex].Role == Role.MiddleBlocker)
-            {
-                _decoyPlayerIdx = approach.PlayerIndex;
-                agent.SetCalloutTag("DECOY!", 1.35f);
-            }
-            else if (inSystem)
-            {
-                agent.SetCalloutTag("SYNC!", 1.15f);
-            }
-        }
-
+        ApplyAgentIntents(offense.Intents);
         UpdatePreSetCommitSight();
 
         float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: 2.0f);
@@ -754,31 +668,16 @@ public partial class MatchController : Node3D
             return;
         }
 
-        // Emergent Front-Row Setter Dump on Touch 2 when opponent blockers are pulled/deep
-        var (_, oppAgents) = GetSide(Opposite(_activeSide));
-        var oppFrontPos = new List<Vec3>();
-        for (int i = 0; i < oppAgents.Count; i++)
-        {
-            if (_match.IsFrontRow(Opposite(_activeSide), i))
-                oppFrontPos.Add(oppAgents[i].GlobalPosition.ToCore());
-        }
+        // Structured AI Pipeline (L0→L3→L2): evaluate Setter Dump vs Tempo Set + Wit-vs-Wit delays + timing error
+        var setDecision = _ai.DecideSetExecution(
+            BuildCourtSnapshot(), _setterIdx, _attackerIdx, _decoyPlayerIdx,
+            _plannedTempo, _plannedQuickZone, _plannedSetDirection,
+            _offensePlan, _setIsInSystem, _rng);
 
-        var liveTeam = new TeamDef(
-            team.Name,
-            team.Side,
-            agents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
-        var dumpDecision = RallyBrain.EvaluateSetterDump(
-            liveTeam, _setterIdx, setter.GlobalPosition.ToCore(),
-            setterIsFrontRow: _match.IsFrontRow(_activeSide, _setterIdx),
-            inSystem: _setIsInSystem,
-            ballPos: ballPos.ToCore(),
-            oppBlockerPositions: oppFrontPos,
-            court: _spec, rng: _rng, dumpTuning: _dumpToolTuning);
-
-        if (dumpDecision.ShouldDump)
+        if (setDecision.IsSetterDump && setDecision.DumpShot.HasValue && setDecision.DumpDecision.HasValue)
         {
-            var dumpShot = RallyBrain.ComputeSetterDumpShot(
-                liveSetter, ballPos.ToCore(), dumpDecision.TargetSpot, _spec, _rng, _dumpToolTuning);
+            var dumpShot = setDecision.DumpShot.Value;
+            var dumpDecision = setDecision.DumpDecision.Value;
             var dumpColor = new Color(1.0f, 0.78f, 0.16f);
             _ball.Launch(ballPos, dumpShot.ActualVelocity.ToGodot(), trailColor: dumpColor);
             _touchCooldown = 0.22f;
@@ -803,8 +702,7 @@ public partial class MatchController : Node3D
             _phase = RallyPhase.IncomingBall;
             float dumpErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), dumpShot, targetY: _spec.BallRadius);
             BeginLiveReceiveTracking(drawSimpleArc: false);
-            var defTeamLiveStats = oppAgents.Select(a => a.LiveState!.LiveStats).ToList();
-            _perceptionTimer = PlayerPerception.ComputeSetterDumpDeceptionSec(liveSetter.Stats, defTeamLiveStats, _statScaling);
+            _perceptionTimer = setDecision.DumpDeceptionDelaySec;
             _statusLine = $"{team.Name}: [T{_touches.TouchCount}] {setter.Def.Name} SETTER DUMP! (Err {dumpErr:F2}m)";
             _detailLine = $"Front-row setter spotted open pocket (clearance {dumpDecision.BlockerClearanceMeters:F1}m)!";
             UpdateHud();
@@ -812,29 +710,9 @@ public partial class MatchController : Node3D
         }
 
         var attacker = agents[_attackerIdx];
-        var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
-
-        bool atkIsFront = _match.IsFrontRow(_activeSide, _attackerIdx);
-        Vec3 atkSpot = Formations.AttackSpot(team, _attackerIdx, _spec, isFrontRow: atkIsFront);
-        if (_offensePlan.HasValue)
-        {
-            foreach (var ap in _offensePlan.Value.AllAttackerApproaches)
-            {
-                if (ap.IsPrimary && ap.Waypoints.Count > 0)
-                {
-                    atkSpot = ap.Waypoints[ap.Waypoints.Count - 1];
-                    break;
-                }
-            }
-        }
-
-        var setPlan = RallyBrain.ComputeTempoSet(
-            liveSetter, liveAttacker, ballPos.ToCore(), atkSpot,
-            _plannedTempo, _plannedQuickZone, _plannedSetDirection,
-            _spec, _rng, tempoTuning: _tempoTuning);
+        var setPlan = setDecision.SetPlan!.Value;
         var shot = setPlan.Shot;
-        var contactTarget = setPlan.ContactTarget;
-        _plannedSetContactTarget = contactTarget;
+        _plannedSetContactTarget = setPlan.ContactTarget;
         _lastAttackWasBackSet = setPlan.Direction == SetDirection.BackSet;
 
         // If Minus Tempo MB hasn't launched yet, launch immediately on setter touch
@@ -853,46 +731,20 @@ public partial class MatchController : Node3D
             ? _tempoTuning.MinusTempoCooldownSec
             : _tempoTuning.StandardTempoCooldownSec;
 
-        // Derive attacker strike apex directly from rig FK + SwingFactor (zero hardcoded height offsets)
-        float strikeApexY = JumpTiming.ComputeAttackerStrikeApexY(attacker.Profile, attacker.RigConfig);
-        float setApexY = ballPos.Y + (shot.ActualVelocity.Y > 0f
-            ? (shot.ActualVelocity.Y * shot.ActualVelocity.Y) / (2f * _spec.Gravity)
-            : 0f);
-        float targetContactY = MathF.Min(strikeApexY, setApexY);
-        var pred = BallTrajectory.PredictLanding(ballPos.ToCore(), shot.ActualVelocity, targetY: targetContactY, gravity: _spec.Gravity);
-        var intercept = pred?.Position ?? contactTarget;
-        if (attacker.IsGrounded)
-            attacker.SetMoveTarget(intercept.ToGodot(), applyReactionDelay: false);
-
         // Decoy MB jumps briefly as a real visual fake if active, then joins coverage
         if (_decoyPlayerIdx >= 0 && _decoyPlayerIdx < agents.Count && agents[_decoyPlayerIdx].IsGrounded)
             agents[_decoyPlayerIdx].TriggerJump(asBlock: false);
 
-        var coverage = BlockBrain.PlanCoverage(team, _attackerIdx, intercept, _spec, _blockTuning);
-        foreach (var (idx, covPos) in coverage)
-        {
-            if (idx != _decoyPlayerIdx)
-                agents[idx].SetMoveTarget(covPos.ToGodot(), applyReactionDelay: false);
-        }
+        ApplyAgentIntents(setDecision.Intents);
 
-        // Sample attacker's Time-to-Apex jump timing error ONCE per set (Wit + Stamina fatigue + Tempo)
-        _attackerTimingErrorSec = JumpTiming.SampleTimingErrorSec(liveAttacker.Stats, _plannedTempo, _rng, _statScaling);
+        _attackerTimingErrorSec = setDecision.AttackerTimingErrorSec;
         _blockerTimingErrors.Clear();
-        _perceivedAttackSpot = atkSpot;
-
-        // Blockers do NOT receive the setter's secret intercept — Wit-vs-Wit delay governs how fast they read live ball velocity!
-        CourtSide defSideForRead = Opposite(_activeSide);
-        var oppFrontLiveStats = new List<PlayerStats>();
-        for (int i = 0; i < oppAgents.Count; i++)
-        {
-            if (_match.IsFrontRow(defSideForRead, i))
-                oppFrontLiveStats.Add(oppAgents[i].LiveState!.LiveStats);
-        }
+        _perceivedAttackSpot = setDecision.TargetContactSpot;
         _hasReadLiveSetBall = false;
-        _setReadTimer = PlayerPerception.ComputeSetReadDelaySec(liveSetter.Stats, oppFrontLiveStats, _statScaling);
+        _setReadTimer = setDecision.SetReadDelaySec;
         _attackerSwingCommitted = false;
 
-        float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: targetContactY);
+        float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: setDecision.TargetContactSpot.Y);
 
         _phase = RallyPhase.Attacking;
         string setDirLabel = setPlan.Direction == SetDirection.BackSet ? " BACK-SET" : "";
@@ -902,41 +754,12 @@ public partial class MatchController : Node3D
 
     private void UpdatePreSetCommitSight()
     {
-        CourtSide defSide = Opposite(_activeSide);
-        var (defTeam, defAgents) = GetSide(defSide);
-        var (_, atkAgents) = GetSide(_activeSide);
-
-        var approachingOpp = new List<Vec3>();
-        if (_attackerIdx >= 0 && _match.IsFrontRow(_activeSide, _attackerIdx))
-            approachingOpp.Add(atkAgents[_attackerIdx].GlobalPosition.ToCore());
-        if (_decoyPlayerIdx >= 0 && _match.IsFrontRow(_activeSide, _decoyPlayerIdx))
-            approachingOpp.Add(atkAgents[_decoyPlayerIdx].GlobalPosition.ToCore());
-
-        var liveDefTeam = new TeamDef(
-            defTeam.Name,
-            defTeam.Side,
-            defAgents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
-        var defPositions = defAgents.Select(a => a.GlobalPosition.ToCore()).ToList();
-        var mbOrder = OrdersOf(defSide).MiddleBlock;
-        var sight = PlayerPerception.EvaluateBlockerSight(
-            liveDefTeam, defPositions,
-            observedBallPos: null, observedBallVel: null,
-            approachingOppFrontPositions: approachingOpp,
-            court: _spec, mbOrder: mbOrder,
-            ballReleasedBySetter: false, committedX: null,
-            blockTuning: _blockTuning, perceptionConfig: _perceptionCfg,
-            isFrontRow: idx => _match.IsFrontRow(defSide, idx),
-            scaling: _statScaling);
-
+        var commit = _ai.DecidePreSetCommit(BuildCourtSnapshot(), _attackerIdx, _decoyPlayerIdx);
         _assignedBlockers.Clear();
-        foreach (var b in sight.Assignments)
-        {
-            _assignedBlockers.Add(b.PlayerIndex);
-            defAgents[b.PlayerIndex].SetMoveTarget(b.TargetSpot.ToGodot(), b.ApplyReactionDelay, b.ExtraReactionDelaySec);
-        }
-
-        if (sight.Assignments.Count > 0)
-            _committedBlockX = sight.PerceivedAttackX;
+        _assignedBlockers.AddRange(commit.AssignedBlockers);
+        ApplyAgentIntents(commit.Intents);
+        if (commit.CommittedBlockX.HasValue)
+            _committedBlockX = commit.CommittedBlockX;
     }
 
     private void UpdatePostSetBlockerSight(float dt, Vector3 ballPos, Vector3 ballVel)
@@ -951,82 +774,34 @@ public partial class MatchController : Node3D
         _hasReadLiveSetBall = true;
         CourtSide defSide = Opposite(_activeSide);
         var (defTeam, defAgents) = GetSide(defSide);
-        var defPositions = defAgents.Select(a => a.GlobalPosition.ToCore()).ToList();
-        var defOrders = OrdersOf(defSide);
-        var mbOrder = defOrders.MiddleBlock;
-        Func<int, bool> defIsFront = idx => _match.IsFrontRow(defSide, idx);
 
-        var liveDefTeam = new TeamDef(
-            defTeam.Name,
-            defTeam.Side,
-            defAgents.Select(a => a.Def with { Stats = a.LiveState!.LiveStats }).ToList());
-
-        var sight = PlayerPerception.EvaluateBlockerSight(
-            liveDefTeam, defPositions,
-            observedBallPos: ballPos.ToCore(),
-            observedBallVel: ballVel.ToCore(),
-            approachingOppFrontPositions: Array.Empty<Vec3>(),
-            court: _spec, mbOrder: mbOrder,
-            ballReleasedBySetter: true,
-            committedX: _committedBlockX,
-            blockTuning: _blockTuning, perceptionConfig: _perceptionCfg,
-            isFrontRow: defIsFront,
-            scaling: _statScaling);
-
-        // Pair perceived attack location with emergent Block Funneling + Backcourt Digger lane shifts
-        float perceivedZ = _plannedTempo == AttackTempo.BackRowPipe
-            ? (int)_activeSide * (_spec.AttackLineDistance + _spec.HalfLength * 0.10f)
-            : (int)_activeSide * _spec.HalfLength * FormationConfig.Default.AttackTakeoffDepthRatio;
-        var perceivedAttackSpot = new Vec3(sight.PerceivedAttackX, 0f, perceivedZ);
-        _perceivedAttackSpot = perceivedAttackSpot;
-
-        var funnelPlan = BlockBrain.PlanFunnelDefense(
-            liveDefTeam, defPositions, perceivedAttackSpot, _spec,
-            mbOrder: mbOrder, funnelOrder: defOrders.BlockFunnel,
-            rng: _rng, blockTuning: _blockTuning, funnelTuning: _funnelTuning,
-            isFrontRow: defIsFront);
-
-        // Preserve any real Decoy fake-out delay from PlayerPerception onto shifted funnel blocker assignments
-        var fakePenalties = new Dictionary<int, float>();
-        foreach (var b in sight.Assignments)
-            if (b.ExtraReactionDelaySec > 0f) fakePenalties[b.PlayerIndex] = b.ExtraReactionDelaySec;
+        var read = _ai.DecidePostSetReadAndFunnel(BuildCourtSnapshot(), _plannedTempo, _committedBlockX, _rng);
+        _perceivedAttackSpot = read.PerceivedAttackSpot;
 
         _assignedBlockers.Clear();
+        _assignedBlockers.AddRange(read.AssignedBlockers);
         _blockerTimingErrors.Clear();
-        foreach (var b in funnelPlan.BlockerAssignments)
+        foreach (var kv in read.BlockerTimingErrors)
+            _blockerTimingErrors[kv.Key] = kv.Value;
+
+        ApplyAgentIntents(read.Intents);
+
+        if (read.FunnelPlan.HasValue)
+            _debugVisuals.UpdateFunnelOverlay(read.FunnelPlan.Value.Overlay);
+
+        if (read.SightPlan.WasFakedOut && read.SightPlan.FakedBlockerIndex >= 0)
         {
-            _assignedBlockers.Add(b.PlayerIndex);
-            _blockerTimingErrors[b.PlayerIndex] = JumpTiming.SampleTimingErrorSec(
-                defAgents[b.PlayerIndex].LiveState!.LiveStats, _plannedTempo, _rng, _statScaling);
-
-            float extraDelay = fakePenalties.TryGetValue(b.PlayerIndex, out float fp)
-                ? MathF.Max(b.ExtraReactionDelaySec, fp)
-                : b.ExtraReactionDelaySec;
-            defAgents[b.PlayerIndex].SetMoveTarget(b.TargetSpot.ToGodot(), b.ApplyReactionDelay, extraDelay);
-            if (!string.IsNullOrEmpty(funnelPlan.Decision.CalloutTag))
-                defAgents[b.PlayerIndex].SetCalloutTag(funnelPlan.Decision.CalloutTag, 1.15f);
-        }
-
-        // Shift backcourt diggers into the open lane & tip cover
-        foreach (var d in funnelPlan.BackcourtDiggers)
-            defAgents[d.PlayerIndex].SetMoveTarget(d.TargetSpot.ToGodot(), d.ApplyReactionDelay);
-
-        _debugVisuals.UpdateFunnelOverlay(funnelPlan.Overlay);
-
-        if (sight.WasFakedOut && sight.FakedBlockerIndex >= 0)
-        {
-            var faked = defAgents[sight.FakedBlockerIndex];
+            var faked = defAgents[read.SightPlan.FakedBlockerIndex];
             faked.MarkFakedOut();
             faked.SetCalloutTag("FAKED!", 1.05f);
-            float actualFakeSec = fakePenalties.TryGetValue(sight.FakedBlockerIndex, out float fp)
-                ? fp
-                : BlockBrain.ComputeCommitFakePenaltySec(faked.LiveState!.LiveStats, _statScaling);
+            float actualFakeSec = BlockBrain.ComputeCommitFakePenaltySec(faked.LiveState!.LiveStats, _statScaling);
             _detailLine = $"{defTeam.Name}: {faked.Def.Name} FAKED OUT by Decoy! (+{actualFakeSec:F2}s)";
             UpdateHud();
         }
-        else if (funnelPlan.Decision.Mode != FunnelMode.Neutral)
+        else if (read.FunnelPlan.HasValue && read.FunnelPlan.Value.Decision.Mode != FunnelMode.Neutral)
         {
-            _detailLine = $"{defTeam.Name}: Block Funnel [{funnelPlan.Decision.CalloutTag}] (shift {funnelPlan.Decision.BlockShiftMeters:+0.00;-0.00}m)";
+            var fd = read.FunnelPlan.Value.Decision;
+            _detailLine = $"{defTeam.Name}: Block Funnel [{fd.CalloutTag}] (shift {fd.BlockShiftMeters:+0.00;-0.00}m)";
             UpdateHud();
         }
     }
@@ -1039,67 +814,15 @@ public partial class MatchController : Node3D
         var tempoProfile = _tempoTuning.GetProfile(_plannedTempo);
         float horizDist = HorizontalDist(attacker.GlobalPosition, ballPos);
 
-        // Time-to-Apex Attacker Jump Sync (t_peak vs t_ball with single-sample Wit+Fatigue+Tempo error & auto JumpLoad)
-        float jumpDistThreshold = MathF.Max(1.25f, _spec.HalfWidth * tempoProfile.JumpTriggerHorizRatio);
-        if (_plannedTempo != AttackTempo.MinusTempo && attacker.CanJump && !_wasMinusTempoWhiff)
-        {
-            var atkDecision = JumpTiming.EvaluateAttackerJump(
-                ballPos.ToCore(), ballVel.ToCore(),
-                horizDist, jumpDistThreshold,
-                attacker.Profile, _attackerTimingErrorSec,
-                _spec.Gravity, attacker.RigConfig,
-                approachMomentum01: attacker.CurrentApproachMomentum01);
-            if (atkDecision.ShouldJump)
-            {
-                float broadJump = _plannedTempo == AttackTempo.BackRowPipe ? attacker.Profile.PipeBroadJumpImpulse : 0f;
-                attacker.TriggerJump(asBlock: false, forwardImpulse: broadJump);
-            }
-            else if (atkDecision.ShouldLoadCrouch)
-            {
-                attacker.TriggerJumpLoad();
-            }
-        }
-
-        // Hybrid Time-to-Apex Blocker AI: Read blockers sync to t_ball + t_toNet; Commit MBs launch early & risk Decoy fakes!
-        // Only a faked-out fresh Elite can trigger the special DOUBLE JUMP! reflex rebound (max 1/rally).
-        CourtSide defSide = Opposite(_activeSide);
-        var (defTeam, defAgents) = GetSide(defSide);
-        var defMbOrder = OrdersOf(defSide).MiddleBlock;
-        bool decoyAirborne = _decoyPlayerIdx >= 0 && _decoyPlayerIdx < agents.Count && !agents[_decoyPlayerIdx].IsGrounded;
-        foreach (int bIdx in _assignedBlockers)
-        {
-            var blocker = defAgents[bIdx];
-            if (!blocker.CanJump || blocker.IsReacting)
-                continue;
-
-            var blockerOrder = blocker.Def.Role == Role.MiddleBlocker ? defMbOrder : BlockOrder.Read;
-            bool cueAirborne = blockerOrder == BlockOrder.Commit ? (!attacker.IsGrounded || decoyAirborne) : !attacker.IsGrounded;
-            float errSec = _blockerTimingErrors.TryGetValue(bIdx, out float e) ? e : 0f;
-            Vec3 trackSpot = _hasReadLiveSetBall
-                ? _perceivedAttackSpot
-                : new Vec3(_committedBlockX ?? ballPos.X, 0f, (int)_activeSide * _spec.HalfLength * FormationConfig.Default.AttackTakeoffDepthRatio);
-
-            var blkDecision = JumpTiming.EvaluateBlockerJump(
-                ballPos.ToCore(), ballVel.ToCore(),
-                trackSpot, blocker.GlobalPosition.X, 1.85f,
-                blocker.Profile, blockerOrder, isAttackerAirborne: cueAirborne,
-                sampledTimingErrorSec: errSec, court: _spec,
-                blockTuning: _blockTuning, scaling: _statScaling);
-
-            if (blkDecision.ShouldJump)
-            {
-                bool didDoubleJump = blocker.TriggerJump(asBlock: true);
-                if (didDoubleJump)
-                {
-                    _debugVisuals.SpawnDoubleJumpBurst(blocker.GlobalPosition);
-                    _detailLine = $"{defTeam.Name}: {blocker.Def.Name} DOUBLE JUMP! (Reflex Recovery)";
-                }
-            }
-            else if (blkDecision.ShouldLoadCrouch)
-            {
-                blocker.TriggerJumpLoad();
-            }
-        }
+        // Layer 2 Advanced Movement: Time-to-Apex Attacker & Hybrid Read/Commit Blocker jump intents + DOUBLE JUMP!
+        var jumpControl = _ai.EvaluateJumpTiming(
+            BuildCourtSnapshot(), _attackerIdx, _plannedTempo, _wasMinusTempoWhiff,
+            _attackerTimingErrorSec, _assignedBlockers, _blockerTimingErrors,
+            _perceivedAttackSpot, _committedBlockX, _hasReadLiveSetBall, _decoyPlayerIdx);
+        if (jumpControl.AttackerIntent.HasValue)
+            ApplyAgentIntents(new[] { jumpControl.AttackerIntent.Value });
+        if (jumpControl.BlockerIntents.Count > 0)
+            ApplyAgentIntents(jumpControl.BlockerIntents);
 
         if (_wasMinusTempoWhiff)
             return;
@@ -1162,50 +885,28 @@ public partial class MatchController : Node3D
             if (!attacker.IsSwingActive && ballPos.Y >= 1.55f)
                 attacker.TriggerSpikeSwing();
             attacker.OnHitBall();
-            var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
-            var orders = OrdersOf(_activeSide);
 
-            // Feed live defending blocker positions so high-Wit attackers read the open lane or Tool outer hand edge!
-            var blockerPosList = _assignedBlockers.Select(i => defAgents[i].GlobalPosition.ToCore()).ToList();
-
-            bool emergencySave = ballPos.Y < 1.55f;
-            ToolAimDecision? toolAim = null;
-            var effectiveOrders = orders;
-            if (!emergencySave && orders.SpikeAim == SpikeAimOrder.Auto)
-            {
-                var attackPolicy = RallyBrain.EvaluateAttackPolicy(
-                    liveAttacker, ballPos.ToCore(), _activeSide, blockerPosList, _spec, _rng,
-                    allowTool: true, blockTuning: _blockTuning, dumpTuning: _dumpToolTuning);
-                toolAim = attackPolicy.ChosenAction.ToolAim;
-                if (!toolAim.HasValue)
-                    effectiveOrders = orders with { SpikeAim = attackPolicy.ChosenAction.Aim };
-            }
-
-            float takeoffMom = attacker.TakeoffMomentum01;
-            ShotResult shot;
-            if (emergencySave)
-                shot = RallyBrain.ComputeFreeBall(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng);
-            else if (toolAim.HasValue)
-            {
-                shot = RallyBrain.ComputeToolSpike(liveAttacker, ballPos.ToCore(), toolAim.Value, _spec, _rng, approachMomentum01: takeoffMom);
+            // Layer 3 Action Decision: Minimax Cross/Line/Tip/Tool + kinetic takeoff momentum transfer
+            var strike = _ai.DecideAttackStrike(
+                BuildCourtSnapshot(), _attackerIdx, _plannedTempo, _plannedQuickZone,
+                _lastAttackWasBackSet, _assignedBlockers, _rng);
+            var shot = strike.Shot;
+            if (strike.IsTool)
                 attacker.SetCalloutTag("TOOL!", 1.15f);
-            }
-            else
-                shot = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: effectiveOrders, blockerPositions: blockerPosList, approachMomentum01: takeoffMom);
 
             _isServeFlight = false;
             _clippedNetOnFlight = false;
             _blockedOnFinalExchange = false;
-            _lastAttackWasTip = !emergencySave && !toolAim.HasValue && shot.FlightMode == BallFlightMode.Standard && shot.ActualVelocity.Length() < 11.5f;
+            _lastAttackWasTip = strike.IsTip;
             _lastAttackWasDump = false;
             _decoyPlayerIdx = -1;
             _committedBlockX = null;
             _offensePlan = null;
             _debugVisuals.ClearFunnelOverlay();
 
-            Color trail = emergencySave
+            Color trail = strike.IsEmergencySave
                 ? new Color(0.55f, 0.90f, 1.0f)
-                : toolAim.HasValue
+                : strike.IsTool
                     ? new Color(1.0f, 0.72f, 0.22f)
                     : _plannedTempo == AttackTempo.MinusTempo
                         ? new Color(1.0f, 0.88f, 0.18f)
@@ -1216,22 +917,7 @@ public partial class MatchController : Node3D
                 flightMode: shot.FlightMode, extraDownwardAccel: shot.ExtraDownwardAccel);
             _touchCooldown = 0.20f;
 
-            string hitTag = emergencySave
-                ? "FREE BALL!"
-                : toolAim.HasValue
-                    ? "TOOL!"
-                    : _lastAttackWasTip
-                        ? "TIP!"
-                        : _plannedTempo switch
-                        {
-                            AttackTempo.MinusTempo => "MINUS KILL!",
-                            AttackTempo.Slide => "SLIDE!",
-                            AttackTempo.FirstQuick => $"QUICK {_plannedQuickZone}!",
-                            AttackTempo.BackRowPipe => "PIPE SPIKE!",
-                            _ => _lastAttackWasBackSet ? "BACK-SET!" : "SPIKE!"
-                        };
-            _debugVisuals.SpawnImpactEffect(ballPos, hitTag, trail);
-
+            _debugVisuals.SpawnImpactEffect(ballPos, strike.HitTag, trail);
             TransitionSideToBase(_activeSide);
 
             _activeSide = Opposite(_activeSide);
@@ -1240,17 +926,15 @@ public partial class MatchController : Node3D
             float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: _spec.BallRadius, effectiveGravity: effG);
             BeginLiveReceiveTracking(drawSimpleArc: false);
 
-            _statusLine = $"{team.Name}: [T{_touches.TouchCount}] {attacker.Def.Name} {hitTag} ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
+            _statusLine = $"{team.Name}: [T{_touches.TouchCount}] {attacker.Def.Name} {strike.HitTag} ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
             UpdateHud();
         }
     }
 
     private void TransitionSideToBase(CourtSide side)
     {
-        var (team, agents) = GetSide(side);
-        var basePos = Formations.GetBasePositions(team, _spec, _match.RotationOf(side));
-        for (int i = 0; i < agents.Count; i++)
-            agents[i].SetMoveTarget(basePos[i].ToGodot(), applyReactionDelay: false);
+        var (team, _) = GetSide(side);
+        ApplyAgentIntents(ApproachPlanner.BuildBaseTransitionIntents(team, _spec, _match.RotationOf(side)));
     }
 
     private void StartBlockDrill()
@@ -1578,6 +1262,65 @@ public partial class MatchController : Node3D
         UpdateHud();
     }
 
+    private CourtSnapshot BuildCourtSnapshot(CourtSide? activeOverride = null)
+    {
+        CourtSide actSide = activeOverride ?? _activeSide;
+        CourtSide defSide = Opposite(actSide);
+        var (actTeam, actAgents) = GetSide(actSide);
+        var (defTeam, defAgents) = GetSide(defSide);
+
+        var actSnaps = new List<AgentSnapshot>(actAgents.Count);
+        var actLiveDefs = new List<PlayerDef>(actAgents.Count);
+        for (int i = 0; i < actAgents.Count; i++)
+        {
+            var s = actAgents[i].ToSnapshot();
+            actSnaps.Add(s);
+            actLiveDefs.Add(s.LiveDef);
+        }
+
+        var defSnaps = new List<AgentSnapshot>(defAgents.Count);
+        var defLiveDefs = new List<PlayerDef>(defAgents.Count);
+        for (int i = 0; i < defAgents.Count; i++)
+        {
+            var s = defAgents[i].ToSnapshot();
+            defSnaps.Add(s);
+            defLiveDefs.Add(s.LiveDef);
+        }
+
+        return new CourtSnapshot(
+            ActiveSide: actSide,
+            BallPosition: _ball.GlobalPosition.ToCore(),
+            BallVelocity: _ball.LinearVelocity.ToCore(),
+            ActiveTeam: new TeamDef(actTeam.Name, actTeam.Side, actLiveDefs),
+            DefendingTeam: new TeamDef(defTeam.Name, defTeam.Side, defLiveDefs),
+            ActiveAgents: actSnaps,
+            DefendingAgents: defSnaps,
+            ActiveOrders: OrdersOf(actSide),
+            DefendingOrders: OrdersOf(defSide),
+            LastTouchSide: _touches.LastTouchSide,
+            IsServeFlight: _isServeFlight,
+            TouchCount: _touches.TouchCount);
+    }
+
+    private void ApplyAgentIntents(IReadOnlyList<AgentIntent> intents)
+    {
+        for (int i = 0; i < intents.Count; i++)
+        {
+            var intent = intents[i];
+            var (team, agents) = GetSide(intent.Side);
+            if (intent.PlayerIndex < 0 || intent.PlayerIndex >= agents.Count)
+                continue;
+
+            var agent = agents[intent.PlayerIndex];
+            bool didDoubleJump = agent.ApplyIntent(intent);
+            if (didDoubleJump)
+            {
+                _debugVisuals.SpawnDoubleJumpBurst(agent.GlobalPosition);
+                _detailLine = $"{team.Name}: {agent.Def.Name} DOUBLE JUMP! (Reflex Recovery)";
+            }
+        }
+    }
+
     private void ToggleAiSight()
     {
         _showAiSight = _debugVisuals.ToggleAiSight();
@@ -1586,12 +1329,23 @@ public partial class MatchController : Node3D
         UpdateHud();
     }
 
+    private void ToggleTracePanel()
+    {
+        _showTracePanel = !_showTracePanel;
+        UpdateHud();
+    }
+
     private void UpdateHud()
     {
+        string? compactTrace = _ai?.LastTrace?.ToCompactLine();
+        string? fullTrace = _showTracePanel ? _ai?.FormatRecentTracesReport(4) : null;
         _hud.Refresh(
             _teamA, _teamB, _match, _teamAComp, _ordersA,
             SpeedSteps[_speedIndex], _cameraCtrl.Mode, _statusLine, _detailLine,
             _boxScore.FormatHudLine(),
-            aiSightOn: _showAiSight);
+            aiSightOn: _showAiSight,
+            compactTraceLine: compactTrace,
+            fullTraceReport: fullTrace,
+            tracePanelOn: _showTracePanel);
     }
 }

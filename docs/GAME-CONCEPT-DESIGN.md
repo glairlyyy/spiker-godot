@@ -97,6 +97,29 @@ All curves below read from `LiveState.LiveStats` (including `Stamina` fatigue an
 
 ---
 
-## 4. Explicitly Deferred to Phase 2+
+## 4. Structured 3-Layer AI Architecture
+
+To keep tactical AI deterministic, explainable, and cleanly extensible for human-controlled players and Phase 2 Element abilities, all AI logic in `src/Spiker.Core/AI/` follows a **strict one-way 4-layer pipeline** (`L0 Perception → L3 Decision → L2 Movement → L1 Foundation`) communicating through shared immutable contracts in `Spiker.Core.AI` (`CourtSnapshot`, `AgentSnapshot`, `AgentIntent`, `AgentIntentKind`, `FoundationMotionResult`, `DecisionTrace`, `TraceStep`, `AiLayer`).
+
+### 4.1 Layer Responsibilities & Strict Dependency Boundaries
+
+| Layer | Namespace | Responsibility | Allowed AI Dependencies | Forbidden AI Dependencies |
+| --- | --- | --- | --- | --- |
+| **L0 — Perception** | `Spiker.Core.AI.Perception` | Read-only court sensing (`PerceptionLayer`: `SampleIncomingBall`, `ComputeSetReadDelay`, `ComputeSetterDumpDeception`, `SampleBlockerSight`) using `LiveState.LiveStats`. | `Spiker.Core.AI` (shared contracts) | `Foundation`, `Movement`, `Decision` |
+| **L1 — Foundation** | `Spiker.Core.AI.Foundation` | Grounded motor execution (`FoundationControl`, `FoundationConfig`): 3-mode footwork (`EvaluateFootwork`, `StepGroundedMotion`), tangential `ComputeTeammateSeparation`, and `ResolveBodyOverlapAndNetClamp` (body spacing & net-plane clamp). | `Spiker.Core.AI`, `Perception` | `Movement`, `Decision` |
+| **L2 — Movement** | `Spiker.Core.AI.Movement` | Tactical locomotion & jump timing (`ApproachPlanner`: `BuildApproachIntents`, `ComputeWideArcRunwayStart`, `BuildBaseTransitionIntents`; `JumpController`: `SampleSetTimingError`, `ComputeStrikeApexY`, `EvaluateAttackAndBlockJumps`, including faked-only Elite `DOUBLE JUMP!`). | `Spiker.Core.AI`, `Perception`, `Foundation` | `Decision` |
+| **L3 — Decision** | `Spiker.Core.AI.Decision` | Strategic play-calling & rally orchestration (`AiMatchOrchestrator`, `ServeDecision`, `ReceiveDecision`, `OffenseDecision`, `BlockDecision`) combining Minimax `ActionPolicy`, habits, and momentum into `AgentIntent`s and `DecisionTrace` logs. | `Spiker.Core.AI`, `Perception`, `Foundation`, `Movement` | None (top orchestration layer) |
+
+### 4.2 End-to-End Rally Pipeline (`AiMatchOrchestrator`)
+Every rally phase flows through `AiMatchOrchestrator` in strict sequence:
+`Serve (DecideServe)` → `Receive (DecideReceiveTracking)` → `Post-Pass Offense (DecidePostPassOffense)` → `Pre-Set Commit (DecidePreSetCommit)` → `Set Execution (DecideSetExecution)` → `Post-Set Read & Funnel (DecidePostSetReadAndFunnel)` → `Jump Timing (EvaluateJumpTiming)` → `Attack Strike (DecideAttackStrike)`.
+
+- **Human/AI Symmetry:** Because `L3 Decision` emits pure `AgentIntent` commands consumed by `L2 Movement` and `L1 Foundation`, future human input or Phase 2 Element overrides can inject intents at the same boundary without duplicating footwork, jump physics, separation, or net-clamp logic.
+- **Explainable `DecisionTrace`:** Each orchestrator phase records `TraceStep` entries tagged with `AiLayer` inside `DecisionTrace` (accessible via `LastTrace`, `RecentTraces`, `ToCompactLine()`, `ToMultilineReport()`, and `FormatRecentTracesReport()`), making every AI read, commit fake-out, Minimax choice, and `DOUBLE JUMP!` inspectable without polluting physics logic.
+- **Automated Architecture Guardrail:** `tests/Spiker.Core.Tests/AiLayeredPipelineTests.cs` statically scans `src/Spiker.Core/AI/` to guarantee that no upward namespace references ever creep into `Perception`, `Foundation`, or `Movement`.
+
+---
+
+## 5. Explicitly Deferred to Phase 2+
 - **Anthropometry & Character Height:** `StandingReach` and per-character limb segment lengths (`RigConfig`) remain uniform until Phase 2 introduces individual RPG character body heights/archetypes.
 - **Elements, Life-Force & Anime 3D Models:** Rare physical-bending Element skills, Life-Force trade-offs, and stylized anime meshes/shaders belong to Phase 2.

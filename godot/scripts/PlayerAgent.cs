@@ -1,4 +1,6 @@
 using Godot;
+using Spiker.Core.AI;
+using Spiker.Core.AI.Foundation;
 using Spiker.Core.Animation;
 using Spiker.Core.Court;
 using Spiker.Core.Match;
@@ -8,9 +10,10 @@ using Spiker.Core.Players;
 namespace Spiker.Godot;
 
 /// <summary>
-/// Physical player agent driven directly by Spiker.Core.Players.PhysicalProfile and Spiker.Core.Animation.RigPoseSolver:
-/// articulated 12-joint arms/legs, SwingFactor backswing, LoadDepthFactor jump crouch, progressive Block arm spread
-/// with dual Left/Right Jolt Block Hand hitboxes, and outstretched Dive/Pass/Strike limb contact points.
+/// Physical player agent driven directly by Spiker.Core.Players.PhysicalProfile, Layer-1 FoundationControl,
+/// and Spiker.Core.Animation.RigPoseSolver: articulated 12-joint arms/legs, pro footwork gaits,
+/// head look-at ball tracking, progressive Block arm spread with dual Jolt Block Hand hitboxes,
+/// and kinetic approach momentum jump/strike transfer.
 /// </summary>
 public partial class PlayerAgent : Node3D
 {
@@ -70,15 +73,73 @@ public partial class PlayerAgent : Node3D
     private BlockTuning _blockTuning = BlockTuning.Default;
     private StaminaTuning _staminaTuning = StaminaTuning.Default;
     private StatScalingConfig _statScaling = StatScalingConfig.Default;
-    private const float MinTeammateSpacingMeters = 1.15f;
-    private const float HardBodySpacingMeters = 0.64f;
-    private const float SidestepAvoidRadiusMeters = 1.35f;
     private const float WaypointAdvanceDistMeters = 0.48f;
     private const float QuickRejumpWindowSec = 0.90f;
 
     public void SetTeammates(IReadOnlyList<PlayerAgent> teammates) => _teammates = teammates;
     public void SetLookTarget(Vector3 ballWorldPos) => _lookTargetPos = ballWorldPos;
     public void SetCurvedApproach(bool isCurved) => _isCurvedApproach = isCurved;
+
+    /// <summary>
+    /// Captures a read-only Layer-0 snapshot of this agent for the pure C# AI pipeline.
+    /// </summary>
+    public AgentSnapshot ToSnapshot() => new(
+        RosterIndex: RosterIndex,
+        LiveDef: Def with { Stats = LiveState?.LiveStats ?? Def.Stats },
+        Profile: Profile,
+        Position: GlobalPosition.ToCore(),
+        Velocity: Velocity.ToCore(),
+        IsGrounded: IsGrounded,
+        IsFrontRow: IsFrontRow,
+        IsBlocking: IsBlocking,
+        IsReacting: IsReacting,
+        RecoveryRemainingSec: RecoveryRemainingSec,
+        CurrentApproachMomentum01: CurrentApproachMomentum01,
+        TakeoffMomentum01: TakeoffMomentum01,
+        CanJump: CanJump,
+        CanDoubleJumpNow: CanDoubleJumpNow);
+
+    /// <summary>
+    /// Executes a structured Layer-2/Layer-3 AgentIntent on this physical agent.
+    /// Returns true if the intent triggered the faked-only DOUBLE JUMP! special skill.
+    /// </summary>
+    public bool ApplyIntent(AgentIntent intent)
+    {
+        bool triggeredDoubleJump = false;
+        switch (intent.Kind)
+        {
+            case AgentIntentKind.MoveTo:
+                SetCurvedApproach(intent.IsCurvedApproach);
+                SetMoveTarget(intent.TargetSpot.ToGodot(), intent.ApplyReactionDelay, intent.ExtraReactionDelaySec);
+                break;
+            case AgentIntentKind.FollowWaypoints:
+                SetCurvedApproach(intent.IsCurvedApproach);
+                if (intent.Waypoints != null && intent.Waypoints.Count > 0)
+                    SetMoveWaypoints(intent.Waypoints, intent.ApplyReactionDelay);
+                else
+                    SetMoveTarget(intent.TargetSpot.ToGodot(), intent.ApplyReactionDelay, intent.ExtraReactionDelaySec);
+                break;
+            case AgentIntentKind.JumpAttack:
+                triggeredDoubleJump = TriggerJump(asBlock: false, forwardImpulse: intent.ForwardImpulse);
+                break;
+            case AgentIntentKind.JumpBlock:
+                triggeredDoubleJump = TriggerJump(asBlock: true);
+                break;
+            case AgentIntentKind.JumpLoad:
+                TriggerJumpLoad();
+                break;
+            case AgentIntentKind.Swing:
+                TriggerSpikeSwing();
+                break;
+            case AgentIntentKind.Dive:
+                TriggerDiveRecovery(intent.TargetSpot.ToGodot());
+                break;
+        }
+
+        if (!string.IsNullOrEmpty(intent.CalloutTag) && !triggeredDoubleJump)
+            SetCalloutTag(intent.CalloutTag, intent.CalloutDurationSec);
+        return triggeredDoubleJump;
+    }
 
     public void MarkFakedOut()
     {
@@ -448,6 +509,7 @@ public partial class PlayerAgent : Node3D
         Vector3 toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
         float dist = toTarget.Length();
 
+        var mateList = BuildTeammatePositions();
         if (IsGrounded)
         {
             if (_reactionTimer <= 0f && _recoveryTimer <= 0f)
@@ -459,41 +521,32 @@ public partial class PlayerAgent : Node3D
                     dist = toTarget.Length();
                 }
 
-                Vector3 moveDir = dist > 0.06f ? toTarget / dist : Vector3.Zero;
-                _lastFootwork = LocomotionSolver.EvaluateFootwork(
-                    GlobalPosition.ToCore(),
-                    moveDir.ToCore(),
-                    dist,
-                    _lookTargetPos.ToCore(),
-                    Side,
-                    IsBlocking,
-                    _isCurvedApproach,
-                    _court,
-                    Profile,
-                    _statScaling);
+                // Delegate all Layer-1 grounded footwork, arrival, and teammate separation to pure C# FoundationControl
+                var motion = FoundationControl.StepGroundedMotion(
+                    agentPos: GlobalPosition.ToCore(),
+                    currentVel: vel.ToCore(),
+                    targetPos: _moveTarget.ToCore(),
+                    hasMoreWaypoints: _moveWaypoints.Count > 0,
+                    ballPos: _lookTargetPos.ToCore(),
+                    rosterIndex: RosterIndex,
+                    side: Side,
+                    isBlocking: IsBlocking,
+                    isCurvedApproach: _isCurvedApproach,
+                    dt: dt,
+                    court: _court,
+                    profile: Profile,
+                    teammates: mateList,
+                    scaling: _statScaling);
 
-                Vector3 desiredVel = Vector3.Zero;
-                if (dist > 0.06f)
-                {
-                    float maxGaitSpeed = Profile.MaxRunSpeed * _lastFootwork.SpeedMultiplier;
-                    float targetSpeed = _moveWaypoints.Count > 0
-                        ? maxGaitSpeed
-                        : MathF.Min(maxGaitSpeed, MathF.Sqrt(2f * Profile.Acceleration * dist));
-                    desiredVel = moveDir * targetSpeed;
-                }
-
-                // Predictive tangential sidestep + personal-space separation so teammates smoothly walk around each other
-                if (!IsBlocking && _teammates != null)
-                    desiredVel += ComputeSeparation(desiredVel, isNearTarget: dist <= 0.18f);
-
+                _lastFootwork = motion.Footwork;
                 Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
-                Vector3 nextHoriz = horizVel.MoveToward(desiredVel, Profile.Acceleration * dt);
+                Vector3 nextHoriz = horizVel.MoveToward(motion.DesiredVelocity.ToGodot(), Profile.Acceleration * dt);
                 vel.X = nextHoriz.X;
                 vel.Z = nextHoriz.Z;
             }
             else
             {
-                _lastFootwork = LocomotionSolver.EvaluateFootwork(
+                _lastFootwork = FoundationControl.EvaluateFootwork(
                     GlobalPosition.ToCore(), Vec3.Zero, 0f, _lookTargetPos.ToCore(),
                     Side, IsBlocking, false, _court, Profile, _statScaling);
                 vel.X = Mathf.MoveToward(vel.X, 0f, Profile.Acceleration * dt);
@@ -503,7 +556,7 @@ public partial class PlayerAgent : Node3D
         else
         {
             // Keep head look-at tracking the live ball while preserving ballistic mid-air horizontal carry
-            _lastFootwork = LocomotionSolver.EvaluateFootwork(
+            _lastFootwork = FoundationControl.EvaluateFootwork(
                 GlobalPosition.ToCore(), Vec3.Zero, 0f, _lookTargetPos.ToCore(),
                 Side, IsBlocking, false, _court, Profile, _statScaling);
         }
@@ -511,17 +564,8 @@ public partial class PlayerAgent : Node3D
         if (!IsGrounded || vel.Y > 0f)
             vel.Y -= _gravity * dt;
 
-        Vector3 nextPos = GlobalPosition + vel * dt;
-
-        // Hard shoulder-to-shoulder non-overlap guarantee so two agents never clip through each other at the net
-        if (_teammates != null)
-            nextPos = ResolveBodyOverlap(nextPos);
-
-        float minNetClearance = 0.35f;
-        if (Side == CourtSide.TeamA && nextPos.Z > -minNetClearance)
-            nextPos.Z = -minNetClearance;
-        else if (Side == CourtSide.TeamB && nextPos.Z < minNetClearance)
-            nextPos.Z = minNetClearance;
+        Vector3 nextPos = FoundationControl.ResolveBodyOverlapAndNetClamp(
+            (GlobalPosition + vel * dt).ToCore(), RosterIndex, Side, mateList).ToGodot();
 
         if (nextPos.Y > 0.05f)
             _wasAirborne = true;
@@ -550,6 +594,16 @@ public partial class PlayerAgent : Node3D
         Velocity = vel;
 
         UpdateRigPose(dt);
+    }
+
+    private IReadOnlyList<(int RosterIndex, Vec3 Position)> BuildTeammatePositions()
+    {
+        if (_teammates == null || _teammates.Count == 0)
+            return Array.Empty<(int, Vec3)>();
+        var list = new List<(int, Vec3)>(_teammates.Count);
+        for (int i = 0; i < _teammates.Count; i++)
+            list.Add((_teammates[i].RosterIndex, _teammates[i].GlobalPosition.ToCore()));
+        return list;
     }
 
     private void UpdateRigPose(float dt)
@@ -644,70 +698,5 @@ public partial class PlayerAgent : Node3D
         );
         var pose = RigPoseSolver.Solve(poseInput, RigConfig);
         _rig.ApplyPose(pose, PoseAction, Profile.BlockPressTiltDeg);
-    }
-
-    private Vector3 ComputeSeparation(Vector3 desiredVel, bool isNearTarget)
-    {
-        if (_teammates == null) return Vector3.Zero;
-        Vector3 steer = Vector3.Zero;
-        foreach (var mate in _teammates)
-        {
-            if (mate == this) continue;
-            Vector3 diff = new Vector3(GlobalPosition.X - mate.GlobalPosition.X, 0f, GlobalPosition.Z - mate.GlobalPosition.Z);
-            float d = diff.Length();
-            if (d >= SidestepAvoidRadiusMeters) continue;
-
-            Vector3 normal = d > 0.001f
-                ? diff / d
-                : new Vector3(RosterIndex < mate.RosterIndex ? -1f : 1f, 0f, 0f);
-
-            // 1. Predictive tangential sidestep when walking toward a teammate (avoids head-on chest bumps at the net!)
-            float closingSpeed = desiredVel.Dot(-normal);
-            if (closingSpeed > 0.25f)
-            {
-                float avoidFactor = (SidestepAvoidRadiusMeters - d) / SidestepAvoidRadiusMeters;
-                Vector3 tangent = new Vector3(-normal.Z, 0f, normal.X);
-                // Deterministic pass-side choice: step away from the net if both are near the net, else split by RosterIndex
-                float awayFromNetZ = (int)Side; // -1 for TeamA, +1 for TeamB
-                float sideSign = MathF.Abs(tangent.Z) > 0.25f
-                    ? (tangent.Z * awayFromNetZ >= 0f ? 1f : -1f)
-                    : (RosterIndex < mate.RosterIndex ? 1f : -1f);
-                steer += tangent * (sideSign * avoidFactor * MathF.Min(Profile.MaxRunSpeed * 0.85f, closingSpeed * 1.15f));
-            }
-
-            // 2. Smooth radial personal space (damped once safely outside HardBodySpacing while idle so players don't jitter)
-            float radialLimit = isNearTarget ? HardBodySpacingMeters * 1.25f : MinTeammateSpacingMeters;
-            if (d < radialLimit)
-            {
-                float strength = (radialLimit - d) / radialLimit;
-                float weight = isNearTarget ? 0.45f : 0.65f;
-                steer += normal * (strength * Profile.MaxRunSpeed * weight);
-            }
-        }
-        return steer;
-    }
-
-    private Vector3 ResolveBodyOverlap(Vector3 candidatePos)
-    {
-        if (_teammates == null) return candidatePos;
-        Vector3 pos = candidatePos;
-        foreach (var mate in _teammates)
-        {
-            if (mate == this) continue;
-            if (MathF.Abs(pos.Y - mate.GlobalPosition.Y) > 1.25f) continue;
-
-            float dx = pos.X - mate.GlobalPosition.X;
-            float dz = pos.Z - mate.GlobalPosition.Z;
-            float d = MathF.Sqrt(dx * dx + dz * dz);
-            if (d < HardBodySpacingMeters)
-            {
-                float nx = d > 0.001f ? dx / d : (RosterIndex < mate.RosterIndex ? -1f : 1f);
-                float nz = d > 0.001f ? dz / d : 0f;
-                float push = (HardBodySpacingMeters - d) * 0.52f;
-                pos.X += nx * push;
-                pos.Z += nz * push;
-            }
-        }
-        return pos;
     }
 }
