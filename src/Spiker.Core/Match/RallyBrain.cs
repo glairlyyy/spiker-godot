@@ -11,7 +11,7 @@ namespace Spiker.Core.Match;
 /// Can be serialized/loaded from JSON for rapid balance iteration.
 /// </summary>
 public sealed record MatchTuning(
-    float SoleSetterReceivePenaltySec = 0.22f,
+    float SoleSetterReceivePenaltySec = 0.45f,
     float NonSetterRolePenaltyMeters = 100f,
     float FrontRowSetterPreferencePenaltyMeters = 8f,
     float InSystemWidthRatio = 0.44f,

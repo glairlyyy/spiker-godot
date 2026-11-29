@@ -288,4 +288,27 @@ public class AnthropometryAndSetterWitTests
         var loaded = StatScalingConfig.LoadFromJsonFile(balancePath!);
         Assert.Equal(StatScalingConfig.Default, loaded);
     }
+
+    [Fact]
+    public void SoleSetter_YieldsFirstTouchToNearbyPasser_SoSetterStaysFreeForSet()
+    {
+        var team = TeamPresets.CreateHigh(CourtSide.TeamA, TeamComp.Balanced);
+        // Balanced roster: [0]=WS1, [1]=S1, [2]=WS2, [3]=MB1
+        var ballSpot = new Vec3(0.4f, 0f, -3.2f);
+        var positions = new Vec3[]
+        {
+            new(-0.9f, 0f, -3.6f), // WS1 slightly farther than S1
+            new(0.4f, 0f, -2.5f),  // S1 closer (0.7m) with higher Agility & Wit
+            new(2.2f, 0f, -4.5f),
+            new(-2.0f, 0f, -1.2f)
+        };
+        var spots = new Vec3?[] { ballSpot, ballSpot, ballSpot, ballSpot };
+
+        var coord = PlayerPerception.ResolveReceiverCoordination(
+            team, positions, spots, soleSetterReceivePenaltySec: MatchTuning.Default.SoleSetterReceivePenaltySec);
+
+        // Sole Setter must yield Touch 1 to WS1 so S1 stays free for Touch 2
+        Assert.Equal(0, coord.PrimaryIndex);
+        Assert.NotEqual(Role.Setter, team.Roster[coord.PrimaryIndex].Role);
+    }
 }

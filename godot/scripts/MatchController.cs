@@ -536,6 +536,7 @@ public partial class MatchController : Node3D
         // If a Seam ball is contested by two players, whichever physically gets within reach first makes contact
         int contactIdx = -1;
         float contactDist = float.MaxValue;
+        bool contactWasStanding = false;
         int[] candidates = _secondaryReceiverIdx >= 0
             ? new[] { _activePlayerIdx, _secondaryReceiverIdx }
             : new[] { _activePlayerIdx };
@@ -546,12 +547,39 @@ public partial class MatchController : Node3D
             var cand = agents[idx];
             float bodyDist = HorizontalDist(cand.GlobalPosition, ballPos);
             float platformDist = cand.PassPlatformWorldPos.DistanceTo(ballPos);
-            bool withinLimbHitbox = platformDist <= cand.RigConfig.PassPlatformHitRadiusMeters
-                || bodyDist <= cand.Profile.DiveReach * 0.72f;
-            if (withinLimbHitbox && bodyDist < contactDist)
+            float standingHorizRadius = cand.RigConfig.PassPlatformHitRadiusMeters + 0.18f;
+
+            bool inStandingPass = platformDist <= cand.RigConfig.PassPlatformHitRadiusMeters
+                || (bodyDist <= standingHorizRadius && ballPos.Y >= 0.45f);
+
+            bool inDiveReach = false;
+            if (!inStandingPass
+                && ballPos.Y <= cand.RigConfig.HipsHeightMeters * 0.85f
+                && bodyDist <= cand.Profile.DiveReach * 0.78f)
+            {
+                // Do not dive if the ball is still flying into standing reach before dropping near the floor
+                float toPlayerX = cand.GlobalPosition.X - ballPos.X;
+                float toPlayerZ = cand.GlobalPosition.Z - ballPos.Z;
+                float horizSpeedSq = ballVel.X * ballVel.X + ballVel.Z * ballVel.Z;
+                bool willArriveInStandingReach = false;
+                if (horizSpeedSq > 0.25f)
+                {
+                    float tClosest = MathF.Max(0f, (toPlayerX * ballVel.X + toPlayerZ * ballVel.Z) / horizSpeedSq);
+                    float closestX = ballPos.X + ballVel.X * tClosest;
+                    float closestZ = ballPos.Z + ballVel.Z * tClosest;
+                    float closestDist = MathF.Sqrt((cand.GlobalPosition.X - closestX) * (cand.GlobalPosition.X - closestX)
+                        + (cand.GlobalPosition.Z - closestZ) * (cand.GlobalPosition.Z - closestZ));
+                    float yAtClosest = ballPos.Y + ballVel.Y * tClosest - 0.5f * _spec.Gravity * tClosest * tClosest;
+                    willArriveInStandingReach = closestDist <= standingHorizRadius && yAtClosest >= 0.42f;
+                }
+                inDiveReach = !willArriveInStandingReach;
+            }
+
+            if ((inStandingPass || inDiveReach) && bodyDist < contactDist)
             {
                 contactDist = bodyDist;
                 contactIdx = idx;
+                contactWasStanding = inStandingPass;
             }
         }
 
@@ -580,7 +608,7 @@ public partial class MatchController : Node3D
         _minusSwingEvaluated = false;
 
         var receiver = agents[contactIdx];
-        bool wasDiving = contactDist > 0.75f;
+        bool wasDiving = !contactWasStanding;
         if (wasDiving)
             receiver.TriggerDiveRecovery(ballPos);
         else

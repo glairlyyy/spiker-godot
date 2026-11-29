@@ -92,7 +92,8 @@ public static class ReceiveDecision
             playerPositions: positions,
             perceivedSpots: frame.PerceivedSpots,
             recoveryRemainingSec: recoveries,
-            config: pCfg);
+            config: pCfg,
+            soleSetterReceivePenaltySec: mCfg.SoleSetterReceivePenaltySec);
 
         if (coord.PrimaryIndex < 0 || coord.PrimaryIndex >= agentCount || !fallbackSpot.HasValue)
         {
