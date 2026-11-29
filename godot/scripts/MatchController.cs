@@ -184,6 +184,12 @@ public partial class MatchController : Node3D
             case Key.L: ToggleTracePanel(); break;
             case Key.S: CycleSpeed(); break;
             case Key.V: CycleCamera(); break;
+            case Key.F11:
+                var mode = DisplayServer.WindowGetMode();
+                DisplayServer.WindowSetMode(mode == DisplayServer.WindowMode.Fullscreen
+                    ? DisplayServer.WindowMode.Windowed
+                    : DisplayServer.WindowMode.Fullscreen);
+                break;
         }
     }
 
