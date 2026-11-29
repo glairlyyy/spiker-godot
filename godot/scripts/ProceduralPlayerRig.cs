@@ -554,8 +554,8 @@ public partial class ProceduralPlayerRig : Node3D
             Quaternion.FromEuler(pose.LeftShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, -Mathf.Pi * 0.5f)));
         ApplyBoneQuat(skel, "RightShoulder",
             Quaternion.FromEuler(pose.RightShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, +Mathf.Pi * 0.5f)));
-        ApplyBoneQuat(skel, "LeftElbow", Quaternion.FromEuler(new Vector3(0f, -pose.LeftElbowEulerRad.X, 0f)));
-        ApplyBoneQuat(skel, "RightElbow", Quaternion.FromEuler(new Vector3(0f, +pose.RightElbowEulerRad.X, 0f)));
+        ApplyBoneQuat(skel, "LeftElbow", Quaternion.FromEuler(new Vector3(0f, +pose.LeftElbowEulerRad.X, 0f)));
+        ApplyBoneQuat(skel, "RightElbow", Quaternion.FromEuler(new Vector3(0f, -pose.RightElbowEulerRad.X, 0f)));
 
         ApplyBoneEuler(skel, "LeftHip", pose.LeftHipEulerRad);
         ApplyBoneEuler(skel, "LeftKnee", pose.LeftKneeEulerRad);
