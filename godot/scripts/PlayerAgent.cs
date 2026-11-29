@@ -26,6 +26,8 @@ public partial class PlayerAgent : Node3D
     public bool IsFrontRow { get; private set; } = true;
     public float RecoveryRemainingSec => _recoveryTimer;
     public PlayerPoseAction PoseAction { get; private set; } = PlayerPoseAction.Idle;
+    public bool IsSwingActive => PoseAction == PlayerPoseAction.SpikeSwing;
+    public bool HasSwingFinished => PoseAction == PlayerPoseAction.SpikeFollowThrough;
     public RigConfig RigConfig { get; private set; } = RigConfig.Default;
 
     public AnimatableBody3D BlockHandsBody => _rig.LeftBlockHandBody;

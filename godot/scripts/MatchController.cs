@@ -1,4 +1,5 @@
 using Godot;
+using Spiker.Core.Animation;
 using Spiker.Core.Ball;
 using Spiker.Core.Court;
 using Spiker.Core.Match;
@@ -67,6 +68,7 @@ public partial class MatchController : Node3D
     private float _estimatedTimeToSetSec;
     private bool _minusPreJumpTriggered;
     private bool _minusSwingEvaluated;
+    private bool _attackerSwingCommitted;
     private bool _wasMinusTempoWhiff;
     private bool _wasSeamServe;
     private bool _lastAttackWasDump;
@@ -842,6 +844,7 @@ public partial class MatchController : Node3D
         // Blockers do NOT receive the setter's secret intercept — they will read live ball velocity after release!
         _hasReadLiveSetBall = false;
         _setReadTimer = 0.05f;
+        _attackerSwingCommitted = false;
 
         float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: contactTarget.Y - 0.1f);
 
@@ -974,7 +977,7 @@ public partial class MatchController : Node3D
 
         // Tempo-distinct jump load crouch & takeoff window (Minus already jumped before Touch 2)
         float jumpDistThreshold = MathF.Max(1.25f, _spec.HalfWidth * tempoProfile.JumpTriggerHorizRatio);
-        if (_plannedTempo != AttackTempo.MinusTempo && attacker.IsGrounded)
+        if (_plannedTempo != AttackTempo.MinusTempo && attacker.IsGrounded && !_wasMinusTempoWhiff)
         {
             if (horizDist < jumpDistThreshold && ballPos.Y > 2.10f && ballVel.Y < 2.8f)
             {
@@ -999,42 +1002,56 @@ public partial class MatchController : Node3D
             }
         }
 
-        // Minus Tempo airborne strike / WHIFF! evaluation
+        if (_wasMinusTempoWhiff)
+            return;
+
         bool isMinus = _plannedTempo == AttackTempo.MinusTempo;
         float hitHoriz = isMinus ? tempoProfile.HitWindowHorizMeters : MathF.Max(1.15f, tempoProfile.HitWindowHorizMeters);
-        float hitVertMargin = tempoProfile.HitWindowVertMarginMeters;
+        float maxContactVelY = isMinus ? 3.5f : 1.2f;
 
-        if (isMinus && !_minusSwingEvaluated)
+        // Real Commit-to-Swing + Mid-Air WHIFF! across ALL tempos driven by actual StrikeHandWorldPos
+        bool inHitWindow = false;
+        if (!attacker.IsGrounded || _attackerSwingCommitted)
         {
-            // Check clean mid-air contact first (even on rising fast flat ball!)
-            var minusEval = RallyBrain.EvaluateMinusTempoContact(
-                ballPos.ToCore(), attacker.GlobalPosition.ToCore(), attacker.CurrentReachHeight,
-                _plannedSetContactTarget, _tempoTuning);
+            var swingEval = RigPoseSolver.EvaluateAirborneSwing(
+                strikeHandWorldPos: attacker.StrikeHandWorldPos.ToCore(),
+                ballPos: ballPos.ToCore(),
+                ballVel: ballVel.ToCore(),
+                attackerWorldPos: attacker.GlobalPosition.ToCore(),
+                currentReachHeight: attacker.CurrentReachHeight,
+                isAirborne: !attacker.IsGrounded,
+                hasCommittedSwing: _attackerSwingCommitted,
+                isSwingActive: attacker.IsSwingActive,
+                swingFinishedWithoutHit: _attackerSwingCommitted && (attacker.HasSwingFinished || attacker.IsGrounded),
+                tempoHitWindowHorizMeters: hitHoriz,
+                maxContactVelY: maxContactVelY,
+                config: attacker.RigConfig);
 
-            bool ballPassedPeakWindow = (ballVel.Y < -0.6f && ballPos.Y < attacker.CurrentReachHeight - 0.45f)
-                || (attacker.IsGrounded && _minusPreJumpTriggered && ballPos.Y < 2.2f);
+            if (swingEval.ShouldCommitSwing && !_attackerSwingCommitted)
+            {
+                _attackerSwingCommitted = true;
+                attacker.TriggerSpikeSwing();
+            }
 
-            if (minusEval.IsWhiff && ballPassedPeakWindow)
+            if (swingEval.IsMidAirWhiff)
             {
                 _minusSwingEvaluated = true;
                 _wasMinusTempoWhiff = true;
                 attacker.SetCalloutTag("WHIFF!", 1.35f);
-                _debugVisuals.SpawnImpactEffect(attacker.GlobalPosition + Vector3.Up * 2.2f, "WHIFF!", new Color(1.0f, 0.32f, 0.20f));
+                _debugVisuals.SpawnImpactEffect(attacker.StrikeHandWorldPos, "WHIFF!", new Color(1.0f, 0.32f, 0.20f));
                 _debugVisuals.ClearFunnelOverlay();
-                _statusLine = $"{team.Name}: {attacker.Def.Name} MINUS TEMPO WHIFF! ({minusEval.Reason}, miss {minusEval.MissDistanceMeters:F2}m)";
+                _statusLine = $"{team.Name}: {attacker.Def.Name} MID-AIR WHIFF! ({swingEval.Reason}, miss {swingEval.HandBallDistanceMeters:F2}m)";
                 UpdateHud();
                 return;
             }
-        }
 
-        float maxContactVelY = isMinus ? 3.5f : 1.2f;
-        float strikeHandDist = attacker.StrikeHandWorldPos.DistanceTo(ballPos);
-        bool handContactReach = strikeHandDist <= attacker.RigConfig.SpikeHandHitRadiusMeters * 1.35f
-            || (horizDist <= hitHoriz && ballPos.Y <= attacker.CurrentReachHeight + hitVertMargin);
-        bool inHitWindow = handContactReach
-            && ballPos.Y >= 1.0f
-            && ballVel.Y <= maxContactVelY
-            && !_wasMinusTempoWhiff;
+            inHitWindow = swingEval.IsHandContact;
+        }
+        else if (ballPos.Y < 1.55f && ballPos.Y >= 0.55f && horizDist <= attacker.Profile.DiveReach * 0.78f && ballVel.Y <= 1.2f)
+        {
+            // Grounded low emergency free-ball save when set never reached jumping height
+            inHitWindow = true;
+        }
 
         if (inHitWindow)
         {
@@ -1042,7 +1059,9 @@ public partial class MatchController : Node3D
                 return;
 
             _minusSwingEvaluated = true;
-            attacker.TriggerSpikeSwing();
+            _attackerSwingCommitted = false;
+            if (!attacker.IsSwingActive && ballPos.Y >= 1.55f)
+                attacker.TriggerSpikeSwing();
             attacker.OnHitBall();
             var liveAttacker = attacker.Def with { Stats = attacker.LiveState!.LiveStats };
             var orders = OrdersOf(_activeSide);

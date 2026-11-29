@@ -416,4 +416,87 @@ public static class RigPoseSolver
             EffectiveBlockReachHeight: effectiveBlockReachHeight,
             EffectiveDiveReachDist: effectiveDiveReachDist);
     }
+
+    /// <summary>
+    /// Evaluates real commit-to-swing, active swinging-hand contact, and mid-air WHIFF! for any airborne attacker.
+    /// Once the attacker commits their arm swing, contact succeeds ONLY if the ball physically passes inside the
+    /// active swinging hand radius; if the swing completes without intersecting the ball, a real mid-air WHIFF occurs.
+    /// </summary>
+    public static AirborneSwingEval EvaluateAirborneSwing(
+        Vec3 strikeHandWorldPos,
+        Vec3 ballPos,
+        Vec3 ballVel,
+        Vec3 attackerWorldPos,
+        float currentReachHeight,
+        bool isAirborne,
+        bool hasCommittedSwing,
+        bool isSwingActive,
+        bool swingFinishedWithoutHit,
+        float tempoHitWindowHorizMeters,
+        float maxContactVelY,
+        RigConfig? config = null)
+    {
+        var cfg = config ?? RigConfig.Default;
+        float dx = ballPos.X - attackerWorldPos.X;
+        float dz = ballPos.Z - attackerWorldPos.Z;
+        float horizDist = MathF.Sqrt(dx * dx + dz * dz);
+        float handDist = Vec3.Distance(strikeHandWorldPos, ballPos);
+
+        // 1. Mid-air WHIFF: attacker committed their swing and finished the strike arc without touching the ball
+        if (hasCommittedSwing && swingFinishedWithoutHit)
+        {
+            string reason = ballPos.Y > currentReachHeight + cfg.SwingCommitVertMarginMeters
+                ? "SWUNG UNDER BALL"
+                : horizDist > tempoHitWindowHorizMeters
+                    ? "SET OUT OF REACH"
+                    : "TIMING MISS";
+            return new AirborneSwingEval(
+                ShouldCommitSwing: false,
+                IsHandContact: false,
+                IsMidAirWhiff: true,
+                HandBallDistanceMeters: handDist,
+                Reason: reason);
+        }
+
+        // 2. Active swing contact: ball must physically intersect the swinging hand hitbox!
+        if (isSwingActive)
+        {
+            float effectiveHandRadius = MathF.Min(cfg.SpikeHandHitRadiusMeters * cfg.SwingHandContactRadiusScale, MathF.Max(0.55f, tempoHitWindowHorizMeters));
+            bool hit = handDist <= effectiveHandRadius
+                && ballPos.Y >= 1.0f
+                && ballPos.Y <= currentReachHeight + 0.24f;
+            return new AirborneSwingEval(
+                ShouldCommitSwing: false,
+                IsHandContact: hit,
+                IsMidAirWhiff: false,
+                HandBallDistanceMeters: handDist,
+                Reason: hit ? "CLEAN HAND CONTACT" : "SWINGING");
+        }
+
+        // 3. Commit-to-swing trigger when airborne and ball enters the striking envelope
+        if (isAirborne && !hasCommittedSwing)
+        {
+            bool commit = horizDist <= cfg.SwingCommitHorizMaxMeters
+                && ballPos.Y >= 1.25f
+                && ballVel.Y <= maxContactVelY
+                && (handDist <= cfg.SpikeHandHitRadiusMeters * 1.65f
+                    || ballPos.Y <= currentReachHeight + cfg.SwingCommitVertMarginMeters);
+
+            if (commit)
+            {
+                // Immediate contact check if ball is already squarely on the strike hand at commit moment
+                float effectiveHandRadius = MathF.Min(cfg.SpikeHandHitRadiusMeters * cfg.SwingHandContactRadiusScale, MathF.Max(0.55f, tempoHitWindowHorizMeters));
+                bool instantHit = handDist <= effectiveHandRadius
+                    && ballPos.Y <= currentReachHeight + 0.22f;
+                return new AirborneSwingEval(
+                    ShouldCommitSwing: true,
+                    IsHandContact: instantHit,
+                    IsMidAirWhiff: false,
+                    HandBallDistanceMeters: handDist,
+                    Reason: instantHit ? "INSTANT CONTACT" : "COMMIT SWING");
+            }
+        }
+
+        return new AirborneSwingEval(false, false, false, handDist, "TRACKING");
+    }
 }

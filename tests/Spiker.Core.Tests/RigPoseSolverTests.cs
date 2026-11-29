@@ -103,4 +103,46 @@ public class RigPoseSolverTests
         Assert.Equal(0f, teamB.X, precision: 4);
         Assert.Equal(-1f, teamB.Z, precision: 4);
     }
+
+    [Fact]
+    public void EvaluateAirborneSwing_CommitsAndHitsWhenBallIntersectsSwingingHand()
+    {
+        var attackerPos = new Vec3(-2.4f, 0.85f, -0.9f);
+        var strikeHand = new Vec3(-2.55f, 2.95f, -0.75f);
+        var ballPos = new Vec3(-2.45f, 3.00f, -0.78f);
+        var ballVel = new Vec3(0f, -0.5f, 0f);
+
+        var eval = RigPoseSolver.EvaluateAirborneSwing(
+            strikeHand, ballPos, ballVel, attackerPos, currentReachHeight: 3.05f,
+            isAirborne: true, hasCommittedSwing: false, isSwingActive: false, swingFinishedWithoutHit: false,
+            tempoHitWindowHorizMeters: 1.15f, maxContactVelY: 1.2f);
+
+        Assert.True(eval.ShouldCommitSwing);
+        Assert.True(eval.IsHandContact);
+        Assert.False(eval.IsMidAirWhiff);
+    }
+
+    [Fact]
+    public void EvaluateAirborneSwing_WhiffsMidAirWhenSwingFinishesOutOfHandReach()
+    {
+        var attackerPos = new Vec3(-2.4f, 0.85f, -0.9f);
+        var strikeHand = new Vec3(-2.55f, 2.95f, -0.75f);
+        // Ball drifted 1.1m past the swinging hand -> misses during active swing, then WHIFFS on follow-through!
+        var driftedBall = new Vec3(-1.45f, 2.95f, -0.75f);
+        var ballVel = new Vec3(0.4f, -1.2f, 0f);
+
+        var midSwing = RigPoseSolver.EvaluateAirborneSwing(
+            strikeHand, driftedBall, ballVel, attackerPos, currentReachHeight: 3.05f,
+            isAirborne: true, hasCommittedSwing: true, isSwingActive: true, swingFinishedWithoutHit: false,
+            tempoHitWindowHorizMeters: 1.15f, maxContactVelY: 1.2f);
+        Assert.False(midSwing.IsHandContact);
+        Assert.False(midSwing.IsMidAirWhiff);
+
+        var finished = RigPoseSolver.EvaluateAirborneSwing(
+            strikeHand, driftedBall, ballVel, attackerPos, currentReachHeight: 3.05f,
+            isAirborne: true, hasCommittedSwing: true, isSwingActive: false, swingFinishedWithoutHit: true,
+            tempoHitWindowHorizMeters: 1.15f, maxContactVelY: 1.2f);
+        Assert.False(finished.IsHandContact);
+        Assert.True(finished.IsMidAirWhiff);
+    }
 }

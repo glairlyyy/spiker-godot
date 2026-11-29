@@ -47,7 +47,10 @@ public sealed record RigConfig(
     float SwingStrikeDurationSec = 0.14f,
     float SwingFollowDurationSec = 0.20f,
     float RunStrideFreqRad = 11.5f,
-    float MinMaxRunSpeedRef = 6.5f)
+    float MinMaxRunSpeedRef = 6.5f,
+    float SwingCommitHorizMaxMeters = 1.45f,
+    float SwingCommitVertMarginMeters = 0.38f,
+    float SwingHandContactRadiusScale = 1.18f)
 {
     public static readonly RigConfig Default = new();
 }
@@ -93,3 +96,13 @@ public readonly record struct PlayerRigPose(
     Vec3 SetHandsLocalPos,
     float EffectiveBlockReachHeight,
     float EffectiveDiveReachDist);
+
+/// <summary>
+/// Pure physics-based airborne spike swing commitment, real hand-ball contact, and mid-air WHIFF! evaluation.
+/// </summary>
+public readonly record struct AirborneSwingEval(
+    bool ShouldCommitSwing,
+    bool IsHandContact,
+    bool IsMidAirWhiff,
+    float HandBallDistanceMeters,
+    string Reason);
