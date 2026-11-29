@@ -709,8 +709,35 @@ public partial class MatchController : Node3D
             return;
         }
 
+        if (setDecision.IsFreeBall && setDecision.FreeBallShot.HasValue)
+        {
+            var freeShot = setDecision.FreeBallShot.Value;
+            _ball.Launch(ballPos, freeShot.ActualVelocity.ToGodot(), trailColor: new Color(0.55f, 0.90f, 1.0f));
+            _touchCooldown = 0.22f;
+            setter.SetCalloutTag("FREE!", 1.15f);
+            _debugVisuals.SpawnImpactEffect(ballPos, "FREE BALL!", new Color(0.55f, 0.90f, 1.0f));
+            _debugVisuals.ClearFunnelOverlay();
+
+            _decoyPlayerIdx = -1;
+            _committedBlockX = null;
+            _offensePlan = null;
+            TransitionSideToBase(_activeSide);
+            _activeSide = Opposite(_activeSide);
+            _phase = RallyPhase.IncomingBall;
+            float err = _debugVisuals.DrawShotComparison(ballPos.ToCore(), freeShot, targetY: _spec.BallRadius);
+            BeginLiveReceiveTracking(drawSimpleArc: false);
+            _statusLine = $"{team.Name}: [T{_touches.TouchCount}] {setter.Def.Name} SMART FREE BALL (Err {err:F2}m)";
+            _detailLine = "No viable attacker available — setter sent a safe free ball over the net.";
+            UpdateHud();
+            return;
+        }
+
+        if (setDecision.SelectedAttackerIndex >= 0 && setDecision.SelectedAttackerIndex < agents.Count)
+            _attackerIdx = setDecision.SelectedAttackerIndex;
+
         var attacker = agents[_attackerIdx];
         var setPlan = setDecision.SetPlan!.Value;
+        _plannedTempo = setPlan.Tempo;
         var shot = setPlan.Shot;
         _plannedSetContactTarget = setPlan.ContactTarget;
         _lastAttackWasBackSet = setPlan.Direction == SetDirection.BackSet;

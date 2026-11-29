@@ -1,3 +1,4 @@
+using Spiker.Core.Animation;
 using Spiker.Core.Ball;
 using Spiker.Core.Court;
 using Spiker.Core.Math;
@@ -357,12 +358,19 @@ public static class RallyBrain
         AttackTempo tempo,
         CourtSpec court,
         Random rng,
-        MatchTuning? tuning = null)
+        MatchTuning? tuning = null,
+        RigConfig? attackerRigConfig = null,
+        StatScalingConfig? scaling = null,
+        float expectedApproachMomentum01 = 0.75f,
+        float? contactHeightOverride = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
-        var setterProf = setter.Stats.ToPhysicalProfile();
-        var atkProf = attacker.Stats.ToPhysicalProfile();
-        float contactY = MathF.Max(court.NetHeight + court.BallRadius * 1.5f, atkProf.MaxReachHeight - court.BallRadius);
+        var sCfg = scaling ?? StatScalingConfig.Default;
+        var setterProf = setter.Stats.ToPhysicalProfile(sCfg, setter.EffectiveBody);
+        var atkRig = attackerRigConfig ?? RigConfig.FromBodyProfile(attacker.EffectiveBody, sCfg);
+        var atkProf = attacker.Stats.ToPhysicalProfile(sCfg, attacker.EffectiveBody);
+        float strikeApexY = JumpTiming.ComputeAttackerStrikeApexY(atkProf, atkRig, expectedApproachMomentum01);
+        float contactY = MathF.Max(court.BallRadius * 2f, contactHeightOverride ?? (strikeApexY - court.BallRadius));
         var contactTarget = new Vec3(attackSpotXZ.X, contactY, attackSpotXZ.Z);
 
         float apex = contactY + tempo switch
@@ -854,15 +862,22 @@ public static class RallyBrain
         CourtSpec court,
         Random rng,
         MatchTuning? tuning = null,
-        TempoLadderTuning? tempoTuning = null)
+        TempoLadderTuning? tempoTuning = null,
+        RigConfig? attackerRigConfig = null,
+        StatScalingConfig? scaling = null,
+        float expectedApproachMomentum01 = 0.85f,
+        float? contactHeightOverride = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var tCfg = tempoTuning ?? TempoLadderTuning.Default;
+        var sCfg = scaling ?? StatScalingConfig.Default;
         var profile = tCfg.GetProfile(tempo);
-        var setterProf = setter.Stats.ToPhysicalProfile();
-        var atkProf = attacker.Stats.ToPhysicalProfile();
+        var setterProf = setter.Stats.ToPhysicalProfile(sCfg, setter.EffectiveBody);
+        var atkRig = attackerRigConfig ?? RigConfig.FromBodyProfile(attacker.EffectiveBody, sCfg);
+        var atkProf = attacker.Stats.ToPhysicalProfile(sCfg, attacker.EffectiveBody);
 
-        float contactY = MathF.Max(court.NetHeight + court.BallRadius * 1.5f, atkProf.MaxReachHeight - court.BallRadius);
+        float strikeApexY = JumpTiming.ComputeAttackerStrikeApexY(atkProf, atkRig, expectedApproachMomentum01);
+        float contactY = MathF.Max(court.BallRadius * 2f, contactHeightOverride ?? (strikeApexY - court.BallRadius));
         var contactTarget = new Vec3(attackSpotXZ.X, contactY, attackSpotXZ.Z);
 
         Vec3 idealVel;

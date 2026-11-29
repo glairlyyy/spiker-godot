@@ -79,8 +79,9 @@ public static class ServeDecision
         bool hasValidServeSpot = MathF.Abs(serverAgent.Position.Z) >= court.HalfLength * 0.5f;
         float launchX = hasValidServeSpot ? serverAgent.Position.X : defaultSpot.X;
         float launchZ = hasValidServeSpot ? serverAgent.Position.Z : defaultSpot.Z;
+        var serverRig = serverAgent.RigConfig ?? rigConfig ?? RigConfig.FromBodyProfile(serverDef.EffectiveBody);
         float launchY = isJumpServe
-            ? MathF.Max(serverProf.StandingReach, JumpController.ComputeStrikeApexY(serverProf, rCfg, approachMomentum01: 0.85f))
+            ? MathF.Max(serverProf.StandingReach, JumpController.ComputeStrikeApexY(serverProf, serverRig, approachMomentum01: 0.85f))
             : serverProf.StandingReach;
         var launchPos = new Vec3(launchX, launchY, launchZ);
 

@@ -1,3 +1,5 @@
+using Spiker.Core.Animation;
+
 namespace Spiker.Core.Players;
 
 public enum Role
@@ -59,7 +61,7 @@ public readonly record struct PlayerStats(
     /// <summary>
     /// Converts the 5 Body Stats + Stamina/Morale directly into real-world 3D physical capabilities.
     /// </summary>
-    public PhysicalProfile ToPhysicalProfile(StatScalingConfig? scaling = null)
+    public PhysicalProfile ToPhysicalProfile(StatScalingConfig? scaling = null, BodyProfile? body = null)
     {
         var cfg = scaling ?? StatScalingConfig.Default;
         var s = Clamped();
@@ -95,7 +97,9 @@ public readonly record struct PlayerStats(
         // Jump: Strength (gated by Flexibility load depth) + Agility springiness
         float jumpPower = (cfg.JumpStrengthWeight * strN * depth) + (cfg.JumpAgilityWeight * agiN);
         float jumpHeight = (cfg.JumpHeightBase + cfg.JumpHeightPowerSpan * jumpPower) * fatigueScale * moraleScale;
-        float standingReach = cfg.DefaultStandingReach;
+        float standingReach = body.HasValue
+            ? RigConfig.FromBodyProfile(body.Value, cfg).ComputeStandingReach(cfg)
+            : RigConfig.Default.ComputeStandingReach(cfg);
 
         // Spike & Serve speed: Strength (gated by Flexibility swing range) + Agility whip
         float strikePower = (cfg.StrikeStrengthWeight * strN * swing) + (cfg.StrikeAgilityWeight * agiN);

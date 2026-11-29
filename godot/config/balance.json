@@ -120,5 +120,16 @@
   "ApproachSpikeBonusBaseRatio": 0.13,
   "ApproachSpikeBonusSpanRatio": 0.08,
   "WideArcApproachBaseWidthRatio": 1.08,
-  "WideArcApproachAgilitySpanRatio": 0.17
+  "WideArcApproachAgilitySpanRatio": 0.17,
+
+  "ReferenceHeightMeters": 1.80,
+  "SlimBuildWidthScale": 0.90,
+  "AthleticBuildWidthScale": 1.00,
+  "PowerBuildWidthScale": 1.12,
+  "StandingReachArmExtensionRatio": 0.94,
+
+  "SetterWitPositiveThreshold": 68.0,
+  "SetterAttackerMinClearanceOverNetMeters": 0.08,
+  "SetterAttackerMinStaminaRatio": 0.25,
+  "SetterFatigueReadErrorScale": 0.75
 }

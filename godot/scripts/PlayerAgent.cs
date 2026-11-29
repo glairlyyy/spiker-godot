@@ -97,7 +97,8 @@ public partial class PlayerAgent : Node3D
         CurrentApproachMomentum01: CurrentApproachMomentum01,
         TakeoffMomentum01: TakeoffMomentum01,
         CanJump: CanJump,
-        CanDoubleJumpNow: CanDoubleJumpNow);
+        CanDoubleJumpNow: CanDoubleJumpNow,
+        RigConfig: RigConfig);
 
     /// <summary>
     /// Executes a structured Layer-2/Layer-3 AgentIntent on this physical agent.
@@ -194,8 +195,8 @@ public partial class PlayerAgent : Node3D
         LiveState = liveState;
         _staminaTuning = staminaTuning ?? StaminaTuning.Default;
         _statScaling = statScaling ?? StatScalingConfig.Default;
-        RigConfig = rigConfig ?? RigConfig.Default;
-        Profile = (LiveState?.LiveStats ?? def.Stats).ToPhysicalProfile(_statScaling);
+        RigConfig = rigConfig ?? RigConfig.FromBodyProfile(def.EffectiveBody, _statScaling);
+        Profile = (LiveState?.LiveStats ?? def.Stats).ToPhysicalProfile(_statScaling, def.EffectiveBody);
         Side = side;
         RosterIndex = rosterIndex;
         _gravity = gravity;
@@ -266,7 +267,7 @@ public partial class PlayerAgent : Node3D
     public void RefreshProfile()
     {
         if (LiveState == null) return;
-        Profile = LiveState.LiveStats.ToPhysicalProfile(_statScaling);
+        Profile = LiveState.LiveStats.ToPhysicalProfile(_statScaling, Def.EffectiveBody);
         RefreshLabel();
     }
 
@@ -280,14 +281,15 @@ public partial class PlayerAgent : Node3D
     {
         _rig = new ProceduralPlayerRig { Name = "PlayerRig" };
         AddChild(_rig);
-        _rig.Initialize(this, teamColor, Profile.BlockStiffness, RigConfig);
+        _rig.Initialize(this, teamColor, Profile.BlockStiffness, RigConfig, Def);
         _rig.Rotation = new Vector3(0f, _facingYawRad, 0f);
         _rig.SetDebugHitboxVisible(_debugHitboxVisible);
 
+        float labelY = RigConfig.HipsHeightMeters + RigConfig.TorsoLengthMeters + RigConfig.HeadRadiusMeters * 2.4f + 0.38f;
         _overheadLabel = new Label3D
         {
             Text = Def.Name,
-            Position = new Vector3(0f, 2.22f, 0f),
+            Position = new Vector3(0f, labelY, 0f),
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             FontSize = 38,
             OutlineSize = 8,
@@ -300,17 +302,18 @@ public partial class PlayerAgent : Node3D
     {
         if (_overheadLabel == null) return;
         string rowTag = IsFrontRow ? "[F]" : "[B]";
+        int heightCm = Mathf.RoundToInt(Def.EffectiveBody.HeightMeters * 100f);
         string diveTag = _recoveryTimer > 0f ? " DIVE" : "";
         string sightTag = (_aiSightVisible && !string.IsNullOrEmpty(_calloutTag)) ? $" [{_calloutTag}]" : "";
 
         if (LiveState == null)
         {
-            _overheadLabel.Text = $"{rowTag} {Def.Name}{diveTag}{sightTag}";
+            _overheadLabel.Text = $"{rowTag} {Def.Name} {heightCm}cm{diveTag}{sightTag}";
             return;
         }
 
         int pct = Mathf.RoundToInt(LiveState.StaminaRatio * 100f);
-        _overheadLabel.Text = $"{rowTag} {Def.Name} ({pct}%){diveTag}{sightTag}";
+        _overheadLabel.Text = $"{rowTag} {Def.Name} {heightCm}cm ({pct}%){diveTag}{sightTag}";
 
         if (!string.IsNullOrEmpty(sightTag))
         {
@@ -687,7 +690,7 @@ public partial class PlayerAgent : Node3D
             LoadDepthFactor: Profile.LoadDepthFactor,
             DiveReachMeters: Profile.DiveReach,
             BlockPressTiltDeg: Profile.BlockPressTiltDeg,
-            IsRightHanded: (RosterIndex % 2 == 0),
+            IsRightHanded: Def.EffectiveBody.IsRightHanded,
             BlockSpreadDurationSec: Profile.BlockSpreadDurationSec,
             SwingStrikeDurationSec: Profile.SwingStrikeDurationSec,
             SwingWindupDurationSec: Profile.SwingWindupDurationSec,

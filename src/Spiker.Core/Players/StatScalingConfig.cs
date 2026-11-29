@@ -140,7 +140,20 @@ public sealed record StatScalingConfig(
     float ApproachSpikeBonusBaseRatio = 0.13f,
     float ApproachSpikeBonusSpanRatio = 0.08f,
     float WideArcApproachBaseWidthRatio = 1.08f,
-    float WideArcApproachAgilitySpanRatio = 0.17f
+    float WideArcApproachAgilitySpanRatio = 0.17f,
+
+    // Anthropometry & Per-Player Rig Scaling
+    float ReferenceHeightMeters = 1.80f,
+    float SlimBuildWidthScale = 0.90f,
+    float AthleticBuildWidthScale = 1.00f,
+    float PowerBuildWidthScale = 1.12f,
+    float StandingReachArmExtensionRatio = 0.94f,
+
+    // Setter Positive/Negative Wit Read
+    float SetterWitPositiveThreshold = 68f,
+    float SetterAttackerMinClearanceOverNetMeters = 0.08f,
+    float SetterAttackerMinStaminaRatio = 0.25f,
+    float SetterFatigueReadErrorScale = 0.75f
 )
 {
     private static readonly JsonSerializerOptions ReadOptions = new()

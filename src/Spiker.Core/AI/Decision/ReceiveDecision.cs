@@ -48,8 +48,16 @@ public static class ReceiveDecision
         var mCfg = matchTuning ?? MatchTuning.Default;
         var trace = new DecisionTrace("RECEIVE", snapshot.ActiveSide);
 
-        float receiveTargetY = snapshot.BallPosition.Y > RigConfig.Default.HipsHeightMeters
-            ? RigConfig.Default.HipsHeightMeters
+        float avgHipsY = RigConfig.Default.HipsHeightMeters;
+        if (snapshot.ActiveAgents.Count > 0)
+        {
+            float sum = 0f;
+            for (int i = 0; i < snapshot.ActiveAgents.Count; i++)
+                sum += snapshot.ActiveAgents[i].EffectiveRigConfig.HipsHeightMeters;
+            avgHipsY = sum / snapshot.ActiveAgents.Count;
+        }
+        float receiveTargetY = snapshot.BallPosition.Y > avgHipsY
+            ? avgHipsY
             : court.BallRadius;
 
         var frame = PerceptionLayer.SampleIncomingBall(snapshot, receiveTargetY, court, rng, pCfg);
