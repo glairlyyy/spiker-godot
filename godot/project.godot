@@ -22,3 +22,4 @@ project/assembly_name="Spiker.Godot"
 
 3d/physics_engine="Jolt Physics"
 3d/default_gravity=9.81
+3d/default_linear_damp=0.0

@@ -28,7 +28,6 @@ public partial class VolleyballBody : RigidBody3D
     private Vector3 _preImpactVelocity;
 
     private BallFlightMode _flightMode = BallFlightMode.Standard;
-    private float _extraDownAccel;
     private float _floatWobbleAccel;
     private float _wobblePhase;
     private float _flightElapsed;
@@ -46,8 +45,11 @@ public partial class VolleyballBody : RigidBody3D
         ContinuousCd = true;
         ContactMonitor = true;
         MaxContactsReported = 8;
+        LinearDampMode = DampMode.Replace;
         LinearDamp = 0.0f;
+        AngularDampMode = DampMode.Replace;
         AngularDamp = 0.05f;
+        GravityScale = 1.0f;
         CanSleep = false;
 
         PhysicsMaterialOverride = new PhysicsMaterial
@@ -164,10 +166,12 @@ public partial class VolleyballBody : RigidBody3D
         _launchTimeSec = Time.GetTicksMsec() / 1000.0;
 
         _flightMode = flightMode;
-        _extraDownAccel = extraDownwardAccel;
         _floatWobbleAccel = floatWobbleAccel > 0f
             ? floatWobbleAccel
             : (flightMode == BallFlightMode.Float ? _aero.FloatWobbleAccel : 0f);
+        GravityScale = (flightMode == BallFlightMode.Topspin && extraDownwardAccel > 0f)
+            ? (_spec.Gravity + extraDownwardAccel) / _spec.Gravity
+            : 1.0f;
         _flightElapsed = 0f;
         _wobblePhase = (float)(_rng.NextDouble() * Math.PI * 2.0);
 
@@ -198,8 +202,8 @@ public partial class VolleyballBody : RigidBody3D
         _reportedFirstBounce = false;
         _reportedAntennaFault = false;
         _flightMode = BallFlightMode.Standard;
-        _extraDownAccel = 0f;
         _floatWobbleAccel = 0f;
+        GravityScale = 1.0f;
         _prevPos = pos;
         _preImpactVelocity = Vector3.Zero;
         var xform = new Transform3D(Basis.Identity, pos);
@@ -216,8 +220,8 @@ public partial class VolleyballBody : RigidBody3D
         Freeze = false;
         Sleeping = false;
         _flightMode = BallFlightMode.Standard;
-        _extraDownAccel = 0f;
         _floatWobbleAccel = 0f;
+        GravityScale = 1.0f;
 
         var xform = new Transform3D(Basis.Identity, pos);
         GlobalTransform = xform;
@@ -256,11 +260,7 @@ public partial class VolleyballBody : RigidBody3D
         if (!_reportedFirstBounce)
         {
             _flightElapsed += dt;
-            if (_flightMode == BallFlightMode.Topspin && _extraDownAccel > 0f)
-            {
-                ApplyCentralForce(Vector3.Down * (Mass * _extraDownAccel));
-            }
-            else if (_flightMode == BallFlightMode.Float && _floatWobbleAccel > 0f)
+            if (_flightMode == BallFlightMode.Float && _floatWobbleAccel > 0f)
             {
                 Vector3 horiz = new Vector3(LinearVelocity.X, 0f, LinearVelocity.Z);
                 if (horiz.LengthSquared() > 1f)
@@ -333,7 +333,8 @@ public partial class VolleyballBody : RigidBody3D
         if (_reportedFirstBounce) return;
         _reportedFirstBounce = true;
         _flightMode = BallFlightMode.Standard;
-        _extraDownAccel = 0f;
+        _floatWobbleAccel = 0f;
+        GravityScale = 1.0f;
         var corePos = pos.ToCore();
         bool isIn = _spec.IsInBounds(corePos);
         var side = _spec.SideOf(corePos);
@@ -345,7 +346,8 @@ public partial class VolleyballBody : RigidBody3D
         if (body.IsInGroup("block_hands"))
         {
             _flightMode = BallFlightMode.Standard;
-            _extraDownAccel = 0f;
+            _floatWobbleAccel = 0f;
+            GravityScale = 1.0f;
             double now = Time.GetTicksMsec() / 1000.0;
             if (now - _lastBlockTimeSec > 0.15 && body.HasMeta("owner_agent"))
             {
@@ -363,7 +365,8 @@ public partial class VolleyballBody : RigidBody3D
         if (body.IsInGroup("court_net"))
         {
             _flightMode = BallFlightMode.Standard;
-            _extraDownAccel = 0f;
+            _floatWobbleAccel = 0f;
+            GravityScale = 1.0f;
             NetHit?.Invoke(GlobalPosition);
             return;
         }
