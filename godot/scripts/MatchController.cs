@@ -588,7 +588,8 @@ public partial class MatchController : Node3D
         _minusSwingEvaluated = false;
 
         var receiver = agents[contactIdx];
-        if (contactDist > 0.75f)
+        bool wasDiving = contactDist > 0.75f;
+        if (wasDiving)
             receiver.TriggerDiveRecovery();
 
         receiver.OnHitBall();
@@ -597,7 +598,9 @@ public partial class MatchController : Node3D
         _secondaryReceiverIdx = -1;
 
         var livePasser = receiver.Def with { Stats = receiver.LiveState!.LiveStats };
-        var shot = RallyBrain.ComputePass(livePasser, ballPos.ToCore(), _activeSide, _spec, _rng);
+        var shot = RallyBrain.ComputePass(
+            livePasser, ballPos.ToCore(), _activeSide, _spec, _rng,
+            incomingSpeed: ballVel.Length(), wasDiving: wasDiving);
         _ball.Launch(ballPos, shot.ActualVelocity.ToGodot(), trailColor: Colors.White);
         _touchCooldown = 0.22f;
 
@@ -761,6 +764,7 @@ public partial class MatchController : Node3D
             _phase = RallyPhase.IncomingBall;
             float dumpErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), dumpShot, targetY: _spec.BallRadius);
             BeginLiveReceiveTracking(drawSimpleArc: false);
+            _perceptionTimer = _dumpToolTuning.SetterDumpDeceptionDelaySec;
             _statusLine = $"{team.Name}: [T{_touches.TouchCount}] {setter.Def.Name} SETTER DUMP! (Err {dumpErr:F2}m)";
             _detailLine = $"Front-row setter spotted open pocket (clearance {dumpDecision.BlockerClearanceMeters:F1}m)!";
             UpdateHud();
@@ -1028,9 +1032,17 @@ public partial class MatchController : Node3D
             var blockerPosList = _assignedBlockers.Select(i => defAgents[i].GlobalPosition.ToCore()).ToList();
 
             bool emergencySave = ballPos.Y < 1.55f;
-            ToolAimDecision? toolAim = (!emergencySave && orders.SpikeAim == SpikeAimOrder.Auto)
-                ? RallyBrain.ChooseToolAim(liveAttacker, ballPos.ToCore(), _activeSide, blockerPosList, _spec, _rng, _blockTuning, _dumpToolTuning)
-                : null;
+            ToolAimDecision? toolAim = null;
+            var effectiveOrders = orders;
+            if (!emergencySave && orders.SpikeAim == SpikeAimOrder.Auto)
+            {
+                var attackPolicy = RallyBrain.EvaluateAttackPolicy(
+                    liveAttacker, ballPos.ToCore(), _activeSide, blockerPosList, _spec, _rng,
+                    allowTool: true, blockTuning: _blockTuning, dumpTuning: _dumpToolTuning);
+                toolAim = attackPolicy.ChosenAction.ToolAim;
+                if (!toolAim.HasValue)
+                    effectiveOrders = orders with { SpikeAim = attackPolicy.ChosenAction.Aim };
+            }
 
             ShotResult shot;
             if (emergencySave)
@@ -1041,7 +1053,7 @@ public partial class MatchController : Node3D
                 attacker.SetCalloutTag("TOOL!", 1.15f);
             }
             else
-                shot = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: orders, blockerPositions: blockerPosList);
+                shot = RallyBrain.ComputeSpike(liveAttacker, ballPos.ToCore(), _activeSide, _spec, _rng, orders: effectiveOrders, blockerPositions: blockerPosList);
 
             _isServeFlight = false;
             _clippedNetOnFlight = false;

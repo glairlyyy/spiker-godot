@@ -128,4 +128,17 @@ public class BlockBrainTests
         Assert.True(res.OutgoingVelocity.Y >= cfg.SoftTouchMinUpSpeed, "SoftTouch should pop the ball up");
         Assert.True(res.OutgoingVelocity.Z > 0f, "SoftTouch should carry into defender's court");
     }
+
+    [Fact]
+    public void StuffBlock_PressesSharplyDownward_AndMidWidthHitIsStuffNotToolEdge()
+    {
+        var cfg = BlockTuning.Default;
+        Assert.Equal(BlockContactKind.Stuff, BlockBrain.ClassifyBlockContact(new Vec3(cfg.HandBoxWidthMeters * 0.28f, 0f, 0f), cfg));
+
+        var res = BlockBrain.ResolveBlockDeflection(Vec3.Zero, new Vec3(0.5f, -3.5f, 18.0f), 0.90f, CourtSide.TeamB, cfg);
+        Assert.Equal(BlockContactKind.Stuff, res.Kind);
+        Assert.True(
+            MathF.Abs(res.OutgoingVelocity.Y) >= MathF.Abs(res.OutgoingVelocity.Z) * 0.80f,
+            $"Stuff block should press sharply downward, got Y={res.OutgoingVelocity.Y:F2}, Z={res.OutgoingVelocity.Z:F2}");
+    }
 }

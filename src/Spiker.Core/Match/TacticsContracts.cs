@@ -105,14 +105,14 @@ public sealed record TempoLadderTuning(
     public static readonly TempoProfile DefaultMinusTempo = new(
         Tempo: AttackTempo.MinusTempo,
         UseFlightTimeSolve: true,
-        TargetFlightTimeSec: 0.31f,
-        ApexMarginMeters: 0.22f,
+        TargetFlightTimeSec: 0.30f,
+        ApexMarginMeters: 0.20f,
         JumpLeadBeforeSetSec: 0.22f,
         ApproachSpeedScale: 1.00f,
-        ErrorConeScale: 1.10f,
+        ErrorConeScale: 2.35f,
         JumpTriggerHorizRatio: 0.42f,
-        HitWindowHorizMeters: 0.95f,
-        HitWindowVertMarginMeters: 0.16f
+        HitWindowHorizMeters: 0.58f,
+        HitWindowVertMarginMeters: 0.14f
     );
 
     public static readonly TempoProfile DefaultFirstQuick = new(
@@ -232,16 +232,16 @@ public sealed record ServeTargetTuning(
     float MinTacticalServeWit = 64f,
     float ShortServeDepthRatioOfAttackLine = 0.72f,
     float ShortServeMaxDepthRatioOfAttackLine = 0.90f,
-    float ShortServeNetClearanceMeters = 0.55f,
+    float ShortServeNetClearanceMeters = 0.45f,
     float WeakFlexibilityWeight = 0.65f,
     float WeakWitWeight = 0.35f,
     float SeamTargetMixRatio = 0.50f,
     float MinJumpServeHabitForTactical = 0.30f,
     float ShortServeMinWit = 72f,
     float SeamMinPairLateralSpanRatio = 0.12f,
-    float SeamMaxPairLateralSpanRatio = 1.10f,
-    float TacticalServeMarginWidthRatio = 0.16f,
-    float DeepTargetDepthRatio = 0.78f
+    float SeamMaxPairLateralSpanRatio = 1.35f,
+    float TacticalServeMarginWidthRatio = 0.14f,
+    float DeepTargetDepthRatio = 0.80f
 )
 {
     public static readonly ServeTargetTuning Default = new();
@@ -253,16 +253,17 @@ public sealed record ServeTargetTuning(
 public sealed record DumpToolTuning(
     float SetterDumpMinWit = 76f,
     float SetterDumpMinBlockerClearanceMeters = 1.65f,
-    float SetterDumpTargetDepthRatio = 0.38f,
-    float SetterDumpNetClearanceMeters = 0.42f,
+    float SetterDumpTargetDepthRatio = 0.26f,
+    float SetterDumpNetClearanceMeters = 0.18f,
+    float SetterDumpDeceptionDelaySec = 0.22f,
     float ToolAimMinHabit = 0.55f,
     float ToolAimMinWit = 68f,
-    float ToolEdgeTargetFracOfHalfWidth = 0.74f,
+    float ToolEdgeTargetFracOfHalfWidth = 0.84f,
     float SetterDumpMaxBallHeightMeters = 3.10f,
-    float SetterDumpMaxTriggerChance = 0.55f,
-    float ToolAimMaxTriggerChance = 0.75f,
-    float ToolAimMaxBlockerApproachDistMeters = 1.85f,
-    float ToolAimTargetDepthRatio = 0.58f,
+    float SetterDumpMaxTriggerChance = 0.38f,
+    float ToolAimMaxTriggerChance = 0.32f,
+    float ToolAimMaxBlockerApproachDistMeters = 1.65f,
+    float ToolAimTargetDepthRatio = 0.78f,
     float SmartAimMinWit = 60f,
     float TipOpenWindowMinBlockerDistMeters = 1.75f,
     float TipHabitWeight = 0.45f

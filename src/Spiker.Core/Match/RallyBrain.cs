@@ -13,9 +13,9 @@ public sealed record MatchTuning(
     float SoleSetterReceivePenaltySec = 0.22f,
     float NonSetterRolePenaltyMeters = 100f,
     float FrontRowSetterPreferencePenaltyMeters = 8f,
-    float InSystemWidthRatio = 0.58f,
+    float InSystemWidthRatio = 0.44f,
     float InSystemMinDepthRatio = 0.045f,
-    float InSystemMaxDepthRatio = 0.36f,
+    float InSystemMaxDepthRatio = 0.28f,
     float QuickMinSetterWit = 72f,
     float QuickMinMiddleAgility = 70f,
     float QuickPickChance = 0.42f,
@@ -23,15 +23,17 @@ public sealed record MatchTuning(
     float PipePickChance = 0.35f,
     float ShootMinSetterWit = 65f,
     float JumpServeMinStrength = 78f,
-    float JumpServeNetClearanceMeters = 0.42f,
-    float FloatServeNetClearanceMeters = 0.85f,
+    float JumpServeNetClearanceMeters = 0.36f,
+    float FloatServeNetClearanceMeters = 0.72f,
     float SpikeNetClearanceMeters = 0.28f,
     float ServeErrorConeMult = 0.68f,
     float LeaveOutMinMarginMeters = 0.30f,
     float LeaveOutMaxMarginMeters = 0.95f,
     float PassApexHeight = 4.5f,
     float PassTargetHeight = 2.15f,
-    float PassErrorConeMult = 0.95f,
+    float PassErrorConeMult = 1.05f,
+    float PassIncomingSpeedPenaltyScale = 0.14f,
+    float PassDiveErrorMult = 1.65f,
     float QuickApexMargin = 0.35f,
     float ShootApexMargin = 0.85f,
     float HighApexMargin = 1.85f,
@@ -42,9 +44,9 @@ public sealed record MatchTuning(
     float SpikeMinFlightSec = 0.32f,
     float SpikeMaxFlightSec = 0.85f,
     float SpikeErrorConeMult = 0.85f,
-    float ServeMarginWidthRatio = 0.22f,
+    float ServeMarginWidthRatio = 0.14f,
     float ServeMinDepthRatio = 0.55f,
-    float ServeMaxDepthRatio = 0.85f,
+    float ServeMaxDepthRatio = 0.88f,
     float SpikeMarginWidthRatio = 0.20f,
     float SpikeMarginDepthRatio = 0.18f
 )
@@ -323,13 +325,19 @@ public static class RallyBrain
         CourtSpec court,
         Random rng,
         MatchTuning? tuning = null,
-        FormationConfig? formation = null)
+        FormationConfig? formation = null,
+        float incomingSpeed = 0f,
+        bool wasDiving = false)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var prof = passer.Stats.ToPhysicalProfile();
         var target = Formations.SetterTargetZone(side, court, formation) with { Y = cfg.PassTargetHeight };
         var (idealVel, _) = BallTrajectory.SolveForApexHeight(ballPos, target, apexHeight: cfg.PassApexHeight, gravity: court.Gravity);
-        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.PassErrorConeMult, rng);
+
+        // Hard serves/spikes and outstretched dives realistically widen pass error cone -> real Out-of-System plays!
+        float speedMult = 1f + MathF.Max(0f, incomingSpeed - 10f) * cfg.PassIncomingSpeedPenaltyScale;
+        float diveMult = wasDiving ? cfg.PassDiveErrorMult : 1f;
+        var actualVel = BallTrajectory.ApplyErrorCone(idealVel, prof.ErrorConeDeg * cfg.PassErrorConeMult * speedMult * diveMult, rng);
         return new ShotResult(idealVel, actualVel, target);
     }
 
@@ -371,8 +379,105 @@ public static class RallyBrain
     }
 
     /// <summary>
-    /// Reads live opponent blocker positions at the net and uses the attacker's Wit + Habits to choose
-    /// an open lane (Cross / Line) or a sneaky Tip over a heavy double block.
+    /// Candidate attack options evaluated in the Minimax / Policy-Head array.
+    /// </summary>
+    public readonly record struct AttackPolicyOption(
+        SpikeAimOrder Aim,
+        ToolAimDecision? ToolAim = null
+    );
+
+    /// <summary>
+    /// Unified Minimax / Policy-Head attack evaluator over mapped actions [Cross, Line, Tip, Tool].
+    /// Computes real ExecutionProb * (1 - OpponentCounterProb) from live blocker positions, Wit, and Habits,
+    /// then sorts descending and picks head (or random tie-break).
+    /// Tool ONLY wins when a closed block seals Cross &amp; Line (eliminating mindless Tool spam).
+    /// </summary>
+    public static PolicyDecision<AttackPolicyOption> EvaluateAttackPolicy(
+        PlayerDef attacker,
+        Vec3 contactPos,
+        CourtSide attackingSide,
+        IReadOnlyList<Vec3>? blockerPositions,
+        CourtSpec court,
+        Random rng,
+        bool allowTool = true,
+        BlockTuning? blockTuning = null,
+        DumpToolTuning? dumpTuning = null,
+        PolicyConfig? policyConfig = null)
+    {
+        var bCfg = blockTuning ?? BlockTuning.Default;
+        var dCfg = dumpTuning ?? DumpToolTuning.Default;
+        float flexN = (PlayerStats.ClampStat(attacker.Stats.Flexibility) - PlayerStats.MinStat)
+            / (PlayerStats.MaxStat - PlayerStats.MinStat);
+
+        float sameSideSign = MathF.Sign(contactPos.X == 0f ? 1f : contactPos.X);
+        int lineBlockers = 0;
+        int crossBlockers = 0;
+        int outerBlockerIdx = -1;
+        float bestOuterScore = float.MinValue;
+
+        if (blockerPositions != null)
+        {
+            for (int i = 0; i < blockerPositions.Count; i++)
+            {
+                float dx = blockerPositions[i].X - contactPos.X;
+                if (MathF.Abs(dx) > dCfg.ToolAimMaxBlockerApproachDistMeters) continue;
+
+                if (dx * sameSideSign >= -0.15f) lineBlockers++;
+                else crossBlockers++;
+
+                float sidelineScore = blockerPositions[i].X * sameSideSign;
+                if (sidelineScore > bestOuterScore)
+                {
+                    bestOuterScore = sidelineScore;
+                    outerBlockerIdx = i;
+                }
+            }
+        }
+
+        int totalSeal = lineBlockers + crossBlockers;
+        bool sealedDouble = lineBlockers >= 1 && crossBlockers >= 1;
+        var candidates = new List<ActionCandidate<AttackPolicyOption>>(4);
+
+        // 1. Cross Spike: highest base execution margin, countered by cross blockers (+double-block seam seal)
+        float crossExec = 0.86f + 0.10f * flexN;
+        float crossCounter = (crossBlockers switch { 0 => 0.20f, 1 => 0.52f, _ => 0.72f }) + (sealedDouble ? 0.08f : 0f);
+        candidates.Add(ActionPolicy.Evaluate(
+            new AttackPolicyOption(SpikeAimOrder.Cross),
+            crossExec, crossCounter, attacker.Stats.Wit, rng, "CROSS LANE", policyConfig));
+
+        // 2. Line Spike: slightly tighter sideline margin, countered by line blockers (+double-block seam seal)
+        float lineExec = 0.82f + 0.12f * flexN;
+        float lineCounter = (lineBlockers switch { 0 => 0.22f, 1 => 0.54f, _ => 0.74f }) + (sealedDouble ? 0.08f : 0f);
+        candidates.Add(ActionPolicy.Evaluate(
+            new AttackPolicyOption(SpikeAimOrder.Line),
+            lineExec, lineCounter, attacker.Stats.Wit, rng, "LINE LANE", policyConfig));
+
+        // 3. Soft Tip over sealed hands: situational change-up against double block (easily dug if overused)
+        float tipExec = 0.60f + 0.26f * attacker.Habits.Tip;
+        float tipCounter = sealedDouble ? 0.50f : (totalSeal == 1 ? 0.68f : 0.82f);
+        candidates.Add(ActionPolicy.Evaluate(
+            new AttackPolicyOption(SpikeAimOrder.Tip),
+            tipExec, tipCounter, attacker.Stats.Wit, rng, "TIP OVER BLOCK", policyConfig));
+
+        // 4. Intentional Tool off outer blocker hand edge: shines against a sealed double block
+        if (allowTool && outerBlockerIdx >= 0
+            && attacker.Habits.Tool >= dCfg.ToolAimMinHabit
+            && attacker.Stats.Wit >= dCfg.ToolAimMinWit)
+        {
+            var toolDecision = BuildToolAimDecision(contactPos, attackingSide, blockerPositions![outerBlockerIdx], outerBlockerIdx, court, bCfg, dCfg);
+            float toolExec = 0.58f + 0.28f * attacker.Habits.Tool;
+            float toolCounter = sealedDouble ? 0.36f : 0.66f;
+            candidates.Add(ActionPolicy.Evaluate(
+                new AttackPolicyOption(SpikeAimOrder.Auto, toolDecision),
+                toolExec, toolCounter, attacker.Stats.Wit, rng, "TOOL OUTER EDGE", policyConfig));
+        }
+
+        return ActionPolicy.Select(candidates, rng, policyConfig);
+    }
+
+    /// <summary>
+    /// Reads live opponent blocker positions at the net and uses the Minimax ActionPolicy
+    /// to choose Cross, Line, or Tip over a heavy double block.
     /// </summary>
     public static SpikeAimOrder ChooseSmartSpikeAim(
         PlayerDef attacker,
@@ -380,35 +485,11 @@ public static class RallyBrain
         IReadOnlyList<Vec3>? blockerPositions,
         Random rng)
     {
-        float witN = (PlayerStats.ClampStat(attacker.Stats.Wit) - PlayerStats.MinStat)
-            / (PlayerStats.MaxStat - PlayerStats.MinStat);
-
-        // Low-Wit or no blocker visibility falls back to natural Cross/Line preference
-        if (blockerPositions == null || blockerPositions.Count == 0 || rng.NextDouble() > (0.30f + 0.65f * witN))
-            return rng.NextDouble() < 0.70 ? SpikeAimOrder.Cross : SpikeAimOrder.Line;
-
-        float sameSideSign = MathF.Sign(contactPos.X == 0f ? 1f : contactPos.X);
-        int lineBlockers = 0;
-        int crossBlockers = 0;
-
-        foreach (var b in blockerPositions)
-        {
-            float dx = b.X - contactPos.X;
-            if (MathF.Abs(dx) > 1.75f) continue;
-
-            // Blocker positioned further toward sideline seals Line; blocker shifted inward seals Cross
-            if (dx * sameSideSign >= -0.15f) lineBlockers++;
-            else crossBlockers++;
-        }
-
-        // Facing a sealed 2-blocker wall -> high-Tip-habit hitter can softly Tip over the hands
-        if (lineBlockers >= 1 && crossBlockers >= 1 && rng.NextDouble() < 0.45 * attacker.Habits.Tip)
-            return SpikeAimOrder.Tip;
-
-        if (lineBlockers > crossBlockers) return SpikeAimOrder.Cross;
-        if (crossBlockers > lineBlockers) return SpikeAimOrder.Line;
-
-        return rng.NextDouble() < 0.65 ? SpikeAimOrder.Cross : SpikeAimOrder.Line;
+        var decision = EvaluateAttackPolicy(
+            attacker, contactPos,
+            attackingSide: contactPos.Z <= 0f ? CourtSide.TeamA : CourtSide.TeamB,
+            blockerPositions, CourtSpec.Default4v4, rng, allowTool: false);
+        return decision.ChosenAction.Aim;
     }
 
     public static ShotResult ComputeSpike(
@@ -555,122 +636,103 @@ public static class RallyBrain
         var setter = team.Roster[setterIndex];
         bool setterIsReal = setter.Role == Role.Setter;
         float s = (int)team.Side;
+        float setterWitN = (PlayerStats.ClampStat(setter.Stats.Wit) - PlayerStats.MinStat)
+            / (PlayerStats.MaxStat - PlayerStats.MinStat);
 
-        int primaryIdx = -1;
-        AttackTempo primaryTempo = AttackTempo.ThirdHigh;
-        QuickZone primaryZone = QuickZone.A;
-        SetDirection primaryDirection = SetDirection.FrontSet;
+        // Minimax / Policy-Head mapped array over ALL legal offensive options in this rotation
+        var offenseCandidates = new List<ActionCandidate<(int AttackerIdx, AttackTempo Tempo, QuickZone Zone, SetDirection Dir)>>();
 
-        // 1. Evaluate Front-Row Middle Blocker quick/minus/slide options when In-System
-        if (inSystem && setterIsReal)
+        for (int i = 0; i < team.Roster.Count; i++)
         {
-            var frontMiddles = frontCandidates
-                .Where(i => team.Roster[i].Role == Role.MiddleBlocker)
-                .ToList();
+            if (i == setterIndex) continue;
+            var p = team.Roster[i];
+            bool isFront = Front(i);
+            float strN = (PlayerStats.ClampStat(p.Stats.Strength) - PlayerStats.MinStat) / (PlayerStats.MaxStat - PlayerStats.MinStat);
+            float agiN = (PlayerStats.ClampStat(p.Stats.Agility) - PlayerStats.MinStat) / (PlayerStats.MaxStat - PlayerStats.MinStat);
 
-            if (frontMiddles.Count > 0)
+            if (isFront && inSystem && setterIsReal && p.Role == Role.MiddleBlocker)
             {
-                int mbIdx = frontMiddles[rng.Next(frontMiddles.Count)];
-                var mb = team.Roster[mbIdx];
-                float quickHabit = (setter.Habits.Quick + mb.Habits.Quick) * 0.5f;
+                float quickHabit = (setter.Habits.Quick + p.Habits.Quick) * 0.5f;
 
-                // 1a. Minus Tempo (strict gate: In-System + Setter Wit >= 80 + MB Quick Habit >= 0.70)
-                bool canMinus = setter.Stats.Wit >= tCfg.MinusMinSetterWit
-                    && mb.Habits.Quick >= tCfg.MinusMinQuickHabit
-                    && mb.Stats.Agility >= tCfg.FirstQuickPickMinMiddleAgility;
+                // Option A: Minus Tempo (strict gate: In-System + Setter Wit >= 80 + MB Quick Habit >= 0.70)
+                if (setter.Stats.Wit >= tCfg.MinusMinSetterWit
+                    && p.Habits.Quick >= tCfg.MinusMinQuickHabit
+                    && p.Stats.Agility >= tCfg.FirstQuickPickMinMiddleAgility)
+                {
+                    var mZone = rng.NextDouble() < 0.62 ? QuickZone.A : QuickZone.B;
+                    float exec = 0.62f + 0.12f * quickHabit + 0.04f * setterWitN;
+                    float oppCounter = 0.25f; // High reward, real whiff risk
+                    offenseCandidates.Add(ActionPolicy.Evaluate(
+                        (i, AttackTempo.MinusTempo, mZone, SetDirection.FrontSet),
+                        exec, oppCounter, setter.Stats.Wit, rng, "MINUS TEMPO"));
+                }
 
-                if (canMinus && rng.NextDouble() < cfg.QuickPickChance * MathF.Max(0.45f, quickHabit))
+                // Option B: Curved Slide behind setter
+                if (setter.Stats.Wit >= tCfg.SlideMinSetterWit && p.Habits.Quick >= tCfg.SlideMinQuickHabit)
                 {
-                    primaryIdx = mbIdx;
-                    primaryTempo = AttackTempo.MinusTempo;
-                    primaryZone = rng.NextDouble() < 0.65 ? QuickZone.A : QuickZone.B;
-                    primaryDirection = SetDirection.FrontSet;
+                    float exec = 0.66f + 0.12f * quickHabit + 0.04f * agiN;
+                    float oppCounter = 0.28f;
+                    offenseCandidates.Add(ActionPolicy.Evaluate(
+                        (i, AttackTempo.Slide, QuickZone.C, SetDirection.BackSet),
+                        exec, oppCounter, setter.Stats.Wit, rng, "SLIDE BACK-SET"));
                 }
-                // 1b. Slide (curved MB run behind setter toward opposite antenna)
-                else if (setter.Stats.Wit >= tCfg.SlideMinSetterWit
-                    && mb.Habits.Quick >= tCfg.SlideMinQuickHabit
-                    && rng.NextDouble() < cfg.QuickPickChance * 0.55f * MathF.Max(0.35f, quickHabit))
+
+                // Option C: 1st-Tempo Quick (Zones A / B / C)
+                if (setter.Stats.Wit >= tCfg.FirstQuickPickMinSetterWit && p.Stats.Agility >= tCfg.FirstQuickPickMinMiddleAgility)
                 {
-                    primaryIdx = mbIdx;
-                    primaryTempo = AttackTempo.Slide;
-                    primaryZone = QuickZone.C;
-                    primaryDirection = SetDirection.BackSet;
-                }
-                // 1c. 1st-Tempo Quick (Quick A / B / C zones)
-                else if (setter.Stats.Wit >= tCfg.FirstQuickPickMinSetterWit
-                    && mb.Stats.Agility >= tCfg.FirstQuickPickMinMiddleAgility
-                    && rng.NextDouble() < cfg.QuickPickChance * MathF.Max(0.25f, quickHabit))
-                {
-                    primaryIdx = mbIdx;
-                    primaryTempo = AttackTempo.FirstQuick;
                     double zRoll = rng.NextDouble();
-                    if (zRoll < 0.45)
-                    {
-                        primaryZone = QuickZone.A;
-                        primaryDirection = SetDirection.FrontSet;
-                    }
-                    else if (zRoll < 0.78 || setter.Stats.Wit < tCfg.BackSetMinSetterWit)
-                    {
-                        primaryZone = QuickZone.B;
-                        primaryDirection = SetDirection.FrontSet;
-                    }
-                    else
-                    {
-                        primaryZone = QuickZone.C;
-                        primaryDirection = SetDirection.BackSet;
-                    }
+                    QuickZone qZone = zRoll < 0.44 ? QuickZone.A : (zRoll < 0.76 || setter.Stats.Wit < tCfg.BackSetMinSetterWit ? QuickZone.B : QuickZone.C);
+                    SetDirection qDir = qZone == QuickZone.C ? SetDirection.BackSet : SetDirection.FrontSet;
+                    float exec = 0.70f + 0.12f * quickHabit;
+                    float oppCounter = 0.30f;
+                    offenseCandidates.Add(ActionPolicy.Evaluate(
+                        (i, AttackTempo.FirstQuick, qZone, qDir),
+                        exec, oppCounter, setter.Stats.Wit, rng, $"QUICK {qZone}"));
                 }
             }
-        }
 
-        // 2. Back-Row Pipe (legal 3m jump)
-        if (primaryIdx < 0 && backCandidates.Count > 0)
-        {
-            var backWings = backCandidates.Where(i => team.Roster[i].Role == Role.WingSpiker).ToList();
-            int pipeIdx = backWings.Count > 0
-                ? backWings[rng.Next(backWings.Count)]
-                : backCandidates[rng.Next(backCandidates.Count)];
-
-            float pipeHabit = (setter.Habits.Pipe + team.Roster[pipeIdx].Habits.Pipe) * 0.5f;
-            bool tryPipe = frontCandidates.Count == 0
-                || (inSystem && setterIsReal && setter.Stats.Wit >= tCfg.PipeMinSetterWit
-                    && rng.NextDouble() < cfg.PipePickChance * MathF.Max(0.25f, pipeHabit));
-
-            if (tryPipe)
+            if (!isFront)
             {
-                primaryIdx = pipeIdx;
-                primaryTempo = AttackTempo.BackRowPipe;
-                primaryDirection = SetDirection.FrontSet;
-            }
-        }
-
-        // 3. Front-Row Wing / Opposite / Fallback
-        if (primaryIdx < 0)
-        {
-            var pool = frontCandidates.Count > 0 ? frontCandidates : backCandidates;
-            var wings = pool.Where(i => team.Roster[i].Role == Role.WingSpiker).ToList();
-            primaryIdx = wings.Count > 0
-                ? wings[rng.Next(wings.Count)]
-                : pool[rng.Next(pool.Count)];
-
-            if (!Front(primaryIdx))
-            {
-                primaryTempo = AttackTempo.BackRowPipe;
-                primaryDirection = SetDirection.FrontSet;
+                // Back-Row Pipe option (strictly behind 3m line)
+                bool canPipe = frontCandidates.Count == 0
+                    || (inSystem && setterIsReal && setter.Stats.Wit >= tCfg.PipeMinSetterWit);
+                if (canPipe)
+                {
+                    float pipeHabit = (setter.Habits.Pipe + p.Habits.Pipe) * 0.5f;
+                    float roleBonus = p.Role == Role.WingSpiker ? 0.06f : -0.06f;
+                    float exec = 0.68f + 0.14f * pipeHabit + roleBonus;
+                    float oppCounter = 0.31f;
+                    offenseCandidates.Add(ActionPolicy.Evaluate(
+                        (i, AttackTempo.BackRowPipe, QuickZone.A, SetDirection.FrontSet),
+                        exec, oppCounter, setter.Stats.Wit, rng, "BACK-ROW PIPE"));
+                }
             }
             else
             {
-                primaryTempo = (inSystem && setterIsReal && setter.Stats.Wit >= tCfg.ShootMinSetterWit)
+                // Front-Row Wing / Shoot / High / Back-Set
+                AttackTempo wingTempo = (inSystem && setterIsReal && setter.Stats.Wit >= tCfg.ShootMinSetterWit)
                     ? AttackTempo.SecondShoot
                     : AttackTempo.ThirdHigh;
-
-                var spot = Formations.AttackSpot(team, primaryIdx, court, isFrontRow: true, fCfg);
+                var spot = Formations.AttackSpot(team, i, court, isFrontRow: true, fCfg);
                 bool isBehindSetter = (spot.X - setterPos.X) * s < -court.HalfWidth * 0.06f;
-                primaryDirection = (isBehindSetter && setterIsReal && setter.Stats.Wit >= tCfg.BackSetMinSetterWit)
+                SetDirection dir = (isBehindSetter && setterIsReal && setter.Stats.Wit >= tCfg.BackSetMinSetterWit)
                     ? SetDirection.BackSet
                     : SetDirection.FrontSet;
+
+                float roleBonus = p.Role == Role.WingSpiker ? 0.08f : (p.Role == Role.MiddleBlocker ? -0.08f : -0.10f);
+                float exec = (wingTempo == AttackTempo.SecondShoot ? 0.78f : 0.84f) + 0.08f * strN + roleBonus;
+                float oppCounter = wingTempo == AttackTempo.SecondShoot ? 0.35f : 0.44f;
+                offenseCandidates.Add(ActionPolicy.Evaluate(
+                    (i, wingTempo, QuickZone.A, dir),
+                    exec, oppCounter, setter.Stats.Wit, rng, $"{wingTempo} {dir}"));
             }
         }
+
+        var policyPick = ActionPolicy.Select(offenseCandidates, rng);
+        int primaryIdx = policyPick.ChosenAction.AttackerIdx;
+        AttackTempo primaryTempo = policyPick.ChosenAction.Tempo;
+        QuickZone primaryZone = policyPick.ChosenAction.Zone;
+        SetDirection primaryDirection = policyPick.ChosenAction.Dir;
 
         // Build synchronized approach plans for ALL eligible attackers (primary + real sync decoys)
         var approaches = new List<AttackerApproachPlan>();
@@ -906,22 +968,27 @@ public static class RallyBrain
         if (minClearance < dCfg.SetterDumpMinBlockerClearanceMeters)
             return new SetterDumpDecision(false, Vec3.Zero, minClearance, "BLOCKER SEALED");
 
+        // Minimax / Policy-Head comparison: Dump into open pocket vs Set to attackers
         float witExcess = (setter.Stats.Wit - dCfg.SetterDumpMinWit) / MathF.Max(1f, PlayerStats.MaxStat - dCfg.SetterDumpMinWit);
-        float clearanceFactor = System.Math.Clamp((minClearance - dCfg.SetterDumpMinBlockerClearanceMeters) / 2.0f, 0.25f, 1.0f);
-        float triggerChance = System.Math.Clamp(dCfg.SetterDumpMaxTriggerChance * (0.45f + 0.55f * witExcess) * clearanceFactor, 0.08f, dCfg.SetterDumpMaxTriggerChance);
-
-        if (rng.NextDouble() > triggerChance)
+        float dumpExec = 0.72f + 0.20f * witExcess;
+        float dumpCounter = System.Math.Clamp(0.62f - (minClearance - dCfg.SetterDumpMinBlockerClearanceMeters) * 0.16f, 0.22f, 0.72f);
+        var dumpCandidates = new[]
+        {
+            ActionPolicy.Evaluate(true, dumpExec, dumpCounter, setter.Stats.Wit, rng, "SETTER DUMP"),
+            ActionPolicy.Evaluate(false, 0.84f, 0.34f, setter.Stats.Wit, rng, "HOLD SET")
+        };
+        if (!ActionPolicy.Select(dumpCandidates, rng).ChosenAction)
             return new SetterDumpDecision(false, Vec3.Zero, minClearance, "HELD SET");
 
-        // Aim away from nearest opponent blocker into open short-mid pocket
+        // Aim away from nearest opponent blocker into open short pocket just past the net
         float awayDir = nearestBlockerX >= 0f ? -1f : 1f;
-        float targetX = System.Math.Clamp(awayDir * court.HalfWidth * 0.42f, -court.HalfWidth * 0.80f, court.HalfWidth * 0.80f);
+        float targetX = System.Math.Clamp(awayDir * court.HalfWidth * 0.52f, -court.HalfWidth * 0.82f, court.HalfWidth * 0.82f);
         float targetZ = oppSign * court.HalfLength * dCfg.SetterDumpTargetDepthRatio;
         return new SetterDumpDecision(true, new Vec3(targetX, court.BallRadius, targetZ), minClearance, "OPEN POCKET");
     }
 
     /// <summary>
-    /// Computes the deceptive Touch-2 Setter Dump trajectory just clearing the net into the open pocket.
+    /// Computes the deceptive Touch-2 Setter Dump trajectory just clearing the net into the open short pocket.
     /// </summary>
     public static ShotResult ComputeSetterDumpShot(
         PlayerDef setter,
@@ -938,15 +1005,15 @@ public static class RallyBrain
 
         var aim = targetSpot with { Y = court.BallRadius };
         float netY = court.NetHeight + dCfg.SetterDumpNetClearanceMeters;
-        var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(ballPos, aim, netY, court.Gravity, prof.MaxSpikeSpeed * 0.65f);
+        var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(ballPos, aim, netY, court.Gravity, prof.MaxSpikeSpeed * 0.78f);
         float cone = prof.ErrorConeDeg * cfg.SetterErrorConeMult * PlayerHabits.ErrorConeMultiplier(setter.Habits.Tip);
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, cone, rng);
         return new ShotResult(idealVel, actualVel, aim);
     }
 
     /// <summary>
-    /// Emergent tactical serve target selector driven by Server Wit + opponent receiver formation:
-    /// Seam (midpoint between two passers to trigger P1.7 SEAM?), Weak (lowest Flexibility/Wit passer), or Short (in front of 3m line).
+    /// Emergent tactical serve target selector driven by Minimax ActionPolicy over [Seam, Weak, Short, Balanced]:
+    /// Seam prefers Back-Row passer gaps, Weak targets lowest Flexibility/Wit back-court passer, Short drops in front of 3m line.
     /// </summary>
     public static ServeTargetDecision ChooseServeTarget(
         PlayerDef server,
@@ -962,7 +1029,7 @@ public static class RallyBrain
         float oppSign = -(int)servingSide;
         float maxSafeX = court.HalfWidth * (1f - sCfg.TacticalServeMarginWidthRatio);
         float minSafeZ = court.AttackLineDistance * 0.45f;
-        float maxSafeZ = court.HalfLength * (1f - sCfg.TacticalServeMarginWidthRatio * 0.75f);
+        float maxSafeZ = court.HalfLength * (1f - sCfg.TacticalServeMarginWidthRatio * 0.65f);
 
         Vec3 ClampInOppCourt(float x, float absZ)
         {
@@ -978,9 +1045,9 @@ public static class RallyBrain
             return new ServeTargetDecision(ServeTargetKind.Balanced, ClampInOppCourt(bx, bz), -1, -1, "BALANCED");
         }
 
-        // Identify Seam pair (closest two receivers horizontally within valid seam span)
+        // Identify Seam pair: strongly prefer BACK-ROW passers (behind 3m line) before falling back to front-row pairs
         int seamA = -1, seamB = -1;
-        float bestSeamSpan = float.MaxValue;
+        float bestSeamScore = float.MaxValue;
         float minSpan = court.HalfWidth * sCfg.SeamMinPairLateralSpanRatio;
         float maxSpan = court.HalfWidth * sCfg.SeamMaxPairLateralSpanRatio;
 
@@ -992,25 +1059,35 @@ public static class RallyBrain
                 if (dzDiff > court.HalfLength * 0.42f) continue;
 
                 float dx = MathF.Abs(receiverPositions[i].X - receiverPositions[j].X);
-                if (dx >= minSpan && dx <= maxSpan && dx < bestSeamSpan)
+                if (dx < minSpan || dx > maxSpan) continue;
+
+                bool bothBack = MathF.Abs(receiverPositions[i].Z) >= court.AttackLineDistance * 0.90f
+                    && MathF.Abs(receiverPositions[j].Z) >= court.AttackLineDistance * 0.90f;
+                // Prefer back-row seam pairs (lower score wins)
+                float pairScore = dx + (bothBack ? 0f : court.HalfWidth * 2.0f);
+                if (pairScore < bestSeamScore)
                 {
-                    bestSeamSpan = dx;
+                    bestSeamScore = pairScore;
                     seamA = i;
                     seamB = j;
                 }
             }
         }
 
-        // Identify Weakest passer (lowest weighted Flexibility + Wit)
+        // Identify Weakest passer (lowest weighted Flexibility + Wit; slight preference for back-row passers)
         int weakIdx = 0;
         float lowestPassScore = float.MaxValue;
+        float weakestRawStat = 99f;
         for (int i = 0; i < receivingTeam.Roster.Count && i < receiverPositions.Count; i++)
         {
             var st = receivingTeam.Roster[i].Stats;
-            float passScore = st.Flexibility * sCfg.WeakFlexibilityWeight + st.Wit * sCfg.WeakWitWeight;
-            if (passScore < lowestPassScore)
+            float rawScore = st.Flexibility * sCfg.WeakFlexibilityWeight + st.Wit * sCfg.WeakWitWeight;
+            bool isBack = MathF.Abs(receiverPositions[i].Z) >= court.AttackLineDistance * 0.90f;
+            float effectiveScore = rawScore + (isBack ? 0f : 6f);
+            if (effectiveScore < lowestPassScore)
             {
-                lowestPassScore = passScore;
+                lowestPassScore = effectiveScore;
+                weakestRawStat = rawScore;
                 weakIdx = i;
             }
         }
@@ -1024,15 +1101,32 @@ public static class RallyBrain
             chosenKind = ServeTargetKind.Short;
         else
         {
-            // Auto tactical choice weighted by Wit
-            bool canShort = server.Stats.Wit >= sCfg.ShortServeMinWit;
-            double roll = rng.NextDouble();
-            if (seamA >= 0 && roll < 0.40)
-                chosenKind = ServeTargetKind.Seam;
-            else if (canShort && roll < 0.68)
-                chosenKind = ServeTargetKind.Short;
-            else
-                chosenKind = ServeTargetKind.Weak;
+            // Minimax / Policy-Head mapped array over [Seam, Weak, Short, Balanced]
+            float flexN = (PlayerStats.ClampStat(server.Stats.Flexibility) - PlayerStats.MinStat) / (PlayerStats.MaxStat - PlayerStats.MinStat);
+            float weakNorm = (PlayerStats.ClampStat(weakestRawStat) - PlayerStats.MinStat) / (PlayerStats.MaxStat - PlayerStats.MinStat);
+            var serveCandidates = new List<ActionCandidate<ServeTargetKind>>(4);
+
+            if (seamA >= 0)
+            {
+                float seamExec = 0.78f + 0.12f * flexN;
+                float seamCounter = 0.37f; // Creates SEAM? hesitation
+                serveCandidates.Add(ActionPolicy.Evaluate(ServeTargetKind.Seam, seamExec, seamCounter, server.Stats.Wit, rng, "SEAM GAP"));
+            }
+
+            // Weak passer: clearly dominates when opponent has a low-Flexibility/Wit passer, ties Seam against strong passers
+            float weakExec = 0.82f + 0.10f * flexN;
+            float weakCounter = 0.24f + 0.22f * weakNorm;
+            serveCandidates.Add(ActionPolicy.Evaluate(ServeTargetKind.Weak, weakExec, weakCounter, server.Stats.Wit, rng, "WEAK PASSER"));
+
+            if (server.Stats.Wit >= sCfg.ShortServeMinWit)
+            {
+                float shortExec = 0.76f + 0.14f * flexN;
+                float shortCounter = 0.36f;
+                serveCandidates.Add(ActionPolicy.Evaluate(ServeTargetKind.Short, shortExec, shortCounter, server.Stats.Wit, rng, "SHORT FRONT-3M"));
+            }
+
+            serveCandidates.Add(ActionPolicy.Evaluate(ServeTargetKind.Balanced, 0.86f, 0.46f, server.Stats.Wit, rng, "DEEP BALANCED"));
+            chosenKind = ActionPolicy.Select(serveCandidates, rng).ChosenAction;
         }
 
         if (chosenKind == ServeTargetKind.Seam && seamA >= 0 && seamB >= 0)
@@ -1045,7 +1139,6 @@ public static class RallyBrain
 
         if (chosenKind == ServeTargetKind.Short)
         {
-            // Drop in front of opponent 3m Attack Line away from the front-most receiver
             int frontIdx = 0;
             float smallestZ = float.MaxValue;
             for (int i = 0; i < receiverPositions.Count; i++)
@@ -1064,83 +1157,46 @@ public static class RallyBrain
             return new ServeTargetDecision(ServeTargetKind.Short, ClampInOppCourt(awayX, shortAbsZ), frontIdx, -1, "SHORT FRONT-3M");
         }
 
+        if (chosenKind == ServeTargetKind.Balanced)
+        {
+            float bx = (float)(rng.NextDouble() * 2.0 - 1.0) * maxSafeX;
+            float bz = court.HalfLength * sCfg.DeepTargetDepthRatio;
+            return new ServeTargetDecision(ServeTargetKind.Balanced, ClampInOppCourt(bx, bz), -1, -1, "BALANCED");
+        }
+
         // Weak passer target
         var weakPos = receiverPositions.Count > weakIdx ? receiverPositions[weakIdx] : new Vec3(0f, 0f, oppSign * court.HalfLength * sCfg.DeepTargetDepthRatio);
-        float weakAbsZ = MathF.Max(court.AttackLineDistance * 1.05f, MathF.Abs(weakPos.Z));
+        float weakAbsZ = MathF.Max(court.AttackLineDistance * 1.15f, MathF.Abs(weakPos.Z));
         return new ServeTargetDecision(ServeTargetKind.Weak, ClampInOppCourt(weakPos.X, weakAbsZ), weakIdx, -1, "WEAK PASSER");
     }
 
-    /// <summary>
-    /// Evaluates whether a high-Tool-habit, high-Wit attacker deliberately aims at the outer ToolEdge
-    /// of a closed block to force a sideways P1.6 BLOCK-OUT (TOOL)!
-    /// </summary>
-    public static ToolAimDecision? ChooseToolAim(
-        PlayerDef attacker,
+    private static ToolAimDecision BuildToolAimDecision(
         Vec3 contactPos,
         CourtSide attackingSide,
-        IReadOnlyList<Vec3>? blockerPositions,
+        Vec3 targetBlocker,
+        int outerBlockerIdx,
         CourtSpec court,
-        Random rng,
-        BlockTuning? blockTuning = null,
-        DumpToolTuning? dumpTuning = null)
+        BlockTuning bCfg,
+        DumpToolTuning dCfg)
     {
-        var bCfg = blockTuning ?? BlockTuning.Default;
-        var dCfg = dumpTuning ?? DumpToolTuning.Default;
-
-        if (blockerPositions == null || blockerPositions.Count == 0)
-            return null;
-
-        if (attacker.Habits.Tool < dCfg.ToolAimMinHabit || attacker.Stats.Wit < dCfg.ToolAimMinWit)
-            return null;
-
-        // Find threatening blockers within approach window of the attacker
-        int outerBlockerIdx = -1;
-        float bestOuterScore = float.MinValue;
-        int nearbyCount = 0;
-        float attackerSideSign = contactPos.X >= 0f ? 1f : -1f;
-
-        for (int i = 0; i < blockerPositions.Count; i++)
-        {
-            float dx = MathF.Abs(blockerPositions[i].X - contactPos.X);
-            if (dx > dCfg.ToolAimMaxBlockerApproachDistMeters) continue;
-
-            nearbyCount++;
-            // Prefer the blocker closest to the sideline so outer edge deflection sails OUT of bounds
-            float sidelineScore = blockerPositions[i].X * attackerSideSign;
-            if (sidelineScore > bestOuterScore)
-            {
-                bestOuterScore = sidelineScore;
-                outerBlockerIdx = i;
-            }
-        }
-
-        if (outerBlockerIdx < 0)
-            return null;
-
-        // Trigger probability scales with Tool habit, Wit, and double-block pressure
-        float witN = (attacker.Stats.Wit - dCfg.ToolAimMinWit) / MathF.Max(1f, PlayerStats.MaxStat - dCfg.ToolAimMinWit);
-        float doubleBonus = nearbyCount >= 2 ? 1.25f : 0.80f;
-        float chance = System.Math.Clamp(attacker.Habits.Tool * (0.45f + 0.55f * witN) * doubleBonus, 0f, dCfg.ToolAimMaxTriggerChance);
-        if (rng.NextDouble() > chance)
-            return null;
-
-        var targetBlocker = blockerPositions[outerBlockerIdx];
         float outerSideSign = targetBlocker.X >= 0f ? 1f : -1f;
         float halfHandW = bCfg.HandBoxWidthMeters * 0.5f;
-        // Aim squarely inside BlockBrain.ClassifyBlockContact's ToolEdge zone (outer side of hand box)
+        // Aim squarely inside BlockBrain.ClassifyBlockContact's outer ToolEdge zone
         float edgeOffsetX = outerSideSign * halfHandW * dCfg.ToolEdgeTargetFracOfHalfWidth;
 
         float oppSign = -(int)attackingSide;
         float netBlockerZ = targetBlocker.Z;
-        float handY = MathF.Max(court.NetHeight + court.BallRadius * 1.4f, contactPos.Y - 0.08f);
+        float handY = MathF.Max(court.NetHeight + court.BallRadius * 1.4f, contactPos.Y - 0.14f);
         var handEdgeTarget = new Vec3(targetBlocker.X + edgeOffsetX, handY, netBlockerZ);
 
-        // Project aim line past the net to a floor aim point for trajectory visualization & fallback if blocker mistimes jump
+        // Keep fallback FloorAimPoint strictly IN BOUNDS near the back sideline/corner so if the blocker
+        // fails to touch it, the spike still lands in court instead of flying 6m out of bounds!
         float floorZ = oppSign * court.HalfLength * dCfg.ToolAimTargetDepthRatio;
         float dzToNet = netBlockerZ - contactPos.Z;
         float dzToFloor = floorZ - contactPos.Z;
         float tScale = MathF.Abs(dzToNet) > 0.05f ? dzToFloor / dzToNet : 2.5f;
-        float floorX = System.Math.Clamp(contactPos.X + (handEdgeTarget.X - contactPos.X) * tScale, -court.HalfWidth * 1.15f, court.HalfWidth * 1.15f);
+        float projectedX = contactPos.X + (handEdgeTarget.X - contactPos.X) * tScale;
+        float floorX = System.Math.Clamp(projectedX, -court.HalfWidth * 0.90f, court.HalfWidth * 0.90f);
         var floorAim = new Vec3(floorX, court.BallRadius, floorZ);
 
         return new ToolAimDecision(
@@ -1153,8 +1209,28 @@ public static class RallyBrain
     }
 
     /// <summary>
-    /// Fires a high-speed spike aimed directly through the outer <see cref="ToolAimDecision.HandEdgeTarget"/>
-    /// so real 3D block collision triggers a sideways ToolEdge block-out deflection.
+    /// Evaluates via the Minimax AttackPolicy whether a high-Tool-habit, high-Wit attacker should
+    /// deliberately aim at the outer ToolEdge of a closed block rather than hitting Cross/Line/Tip.
+    /// </summary>
+    public static ToolAimDecision? ChooseToolAim(
+        PlayerDef attacker,
+        Vec3 contactPos,
+        CourtSide attackingSide,
+        IReadOnlyList<Vec3>? blockerPositions,
+        CourtSpec court,
+        Random rng,
+        BlockTuning? blockTuning = null,
+        DumpToolTuning? dumpTuning = null)
+    {
+        var decision = EvaluateAttackPolicy(
+            attacker, contactPos, attackingSide, blockerPositions, court, rng,
+            allowTool: true, blockTuning: blockTuning, dumpTuning: dumpTuning);
+        return decision.ChosenAction.ToolAim;
+    }
+
+    /// <summary>
+    /// Fires a high-speed downward spike aimed cleanly through the blocker's outer <see cref="ToolAimDecision.HandEdgeTarget"/>
+    /// height while landing IN BOUNDS at <see cref="ToolAimDecision.FloorAimPoint"/> if untouched.
     /// </summary>
     public static ShotResult ComputeToolSpike(
         PlayerDef attacker,
@@ -1173,10 +1249,10 @@ public static class RallyBrain
         float extraDown = aeroCfg.ExtraDownwardAccel(flightMode, isSpike: true);
         float effGravity = court.Gravity + extraDown;
 
-        float distToHand = MathF.Max(0.35f, Vec3.Distance(contactPos, toolAim.HandEdgeTarget));
-        float speed = MathF.Max(14f, prof.MaxSpikeSpeed * cfg.SpikeSpeedUsageRatio);
-        float tToHand = System.Math.Clamp(distToHand / speed, 0.04f, 0.35f);
-        var idealVel = BallTrajectory.SolveForFlightTime(contactPos, toolAim.HandEdgeTarget, tToHand, effGravity);
+        // Pass cleanly through net height at outer hand height while descending into the in-bounds back corner!
+        float netPassY = System.Math.Clamp(toolAim.HandEdgeTarget.Y, court.NetHeight + cfg.SpikeNetClearanceMeters, court.NetHeight + 0.55f);
+        var (idealVel, _) = BallTrajectory.SolvePassingThroughNet(
+            contactPos, toolAim.FloorAimPoint, netPassY, effGravity, prof.MaxSpikeSpeed * cfg.SpikeSpeedUsageRatio);
 
         float cone = prof.ErrorConeDeg * cfg.SpikeErrorConeMult * 0.65f * PlayerHabits.ErrorConeMultiplier(attacker.Habits.Tool);
         var actualVel = BallTrajectory.ApplyErrorCone(idealVel, cone, rng);

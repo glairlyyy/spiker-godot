@@ -26,23 +26,23 @@ public sealed record BlockTuning(
     float HandBoxWidthMeters = 0.74f,
     float HandBoxHeightMeters = 0.56f,
     float HandBoxThicknessMeters = 0.14f,
-    float PressTiltDegrees = 18f,
+    float PressTiltDegrees = 42f,
     float BlockNetOffsetRatio = 0.055f,
     float DoubleBlockSeamOffsetMeters = 0.78f,
     float CoverageRadiusRatio = 0.48f,
     float DeepCoverageDepthRatio = 0.68f,
-    float SoftTouchTopZoneRatio = 0.25f,
-    float ToolEdgeZoneRatio = 0.24f,
+    float SoftTouchTopZoneRatio = 0.17f,
+    float ToolEdgeZoneRatio = 0.14f,
     float WingBlockThresholdWidthRatio = 0.30f,
     float CommitFakePenaltySec = 0.36f,
     float BreakthroughBaseSpeedThreshold = 26.5f,
     float BreakthroughRetainedSpeedRatio = 0.58f,
-    float ToolSidewaysDeflectRatio = 0.78f,
-    float ToolForwardCarryRatio = 0.48f,
-    float ToolUpwardPopSpeed = 4.5f,
+    float ToolSidewaysDeflectRatio = 0.56f,
+    float ToolForwardCarryRatio = 0.42f,
+    float ToolUpwardPopSpeed = 3.2f,
     float SoftTouchHorizDamp = 0.45f,
     float SoftTouchMinUpSpeed = 5.2f,
-    float StuffReturnSpeedRatio = 0.64f,
+    float StuffReturnSpeedRatio = 0.74f,
     float MaxBlockersPerAttack = 2
 )
 {
@@ -322,11 +322,32 @@ public static class BlockBrain
         else
         {
             if (!isWing || maxFrontWit < fcfg.FunnelMinBlockerWit)
+            {
                 mode = FunnelMode.Neutral;
-            else if (rng != null)
-                mode = rng.NextDouble() < 0.65 ? FunnelMode.TakeCross : FunnelMode.TakeLine;
+            }
             else
-                mode = FunnelMode.TakeCross;
+            {
+                float wingFrac = System.Math.Clamp(MathF.Abs(attackSpot.X) / MathF.Max(0.1f, court.HalfWidth), 0f, 1f);
+                float witN = (PlayerStats.ClampStat(maxFrontWit) - PlayerStats.MinStat) / (PlayerStats.MaxStat - PlayerStats.MinStat);
+                var candidates = new[]
+                {
+                    ActionPolicy.Evaluate(
+                        FunnelMode.TakeCross,
+                        0.70f + 0.20f * witN,
+                        0.24f + 0.10f * (1f - wingFrac),
+                        maxFrontWit,
+                        rng,
+                        "Shut cross-court threat on wing attack"),
+                    ActionPolicy.Evaluate(
+                        FunnelMode.TakeLine,
+                        0.68f + 0.20f * witN,
+                        0.27f + 0.08f * wingFrac,
+                        maxFrontWit,
+                        rng,
+                        "Take line and funnel wing attack cross")
+                };
+                mode = ActionPolicy.Select(candidates, rng).ChosenAction;
+            }
         }
 
         float shiftMag = court.HalfWidth * fcfg.FunnelBlockShiftRatio;
