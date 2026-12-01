@@ -154,6 +154,7 @@ public sealed record StatScalingConfig(
     float SetterAttackerMinClearanceOverNetMeters = 0.08f,
     float SetterAttackerMinStaminaRatio = 0.25f,
     float SetterFatigueReadErrorScale = 0.75f,
+    float SetterStrikeComfortMarginMeters = 0.14f,
 
     // Action Recovery: Soft vs Hard Receive & Landing Impact Lockout
     float SoftReceiveRecoveryBaseSec = 0.22f,

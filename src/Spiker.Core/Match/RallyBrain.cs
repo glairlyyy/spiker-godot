@@ -370,7 +370,8 @@ public static class RallyBrain
         var atkRig = attackerRigConfig ?? RigConfig.FromBodyProfile(attacker.EffectiveBody, sCfg);
         var atkProf = attacker.Stats.ToPhysicalProfile(sCfg, attacker.EffectiveBody);
         float strikeApexY = JumpTiming.ComputeAttackerStrikeApexY(atkProf, atkRig, expectedApproachMomentum01);
-        float contactY = MathF.Max(court.BallRadius * 2f, contactHeightOverride ?? (strikeApexY - court.BallRadius));
+        float defaultContactY = strikeApexY - court.BallRadius - sCfg.SetterStrikeComfortMarginMeters;
+        float contactY = MathF.Max(court.BallRadius * 2f, contactHeightOverride ?? defaultContactY);
         var contactTarget = new Vec3(attackSpotXZ.X, contactY, attackSpotXZ.Z);
 
         float apex = contactY + tempo switch
@@ -877,7 +878,8 @@ public static class RallyBrain
         var atkProf = attacker.Stats.ToPhysicalProfile(sCfg, attacker.EffectiveBody);
 
         float strikeApexY = JumpTiming.ComputeAttackerStrikeApexY(atkProf, atkRig, expectedApproachMomentum01);
-        float contactY = MathF.Max(court.BallRadius * 2f, contactHeightOverride ?? (strikeApexY - court.BallRadius));
+        float defaultContactY = strikeApexY - court.BallRadius - sCfg.SetterStrikeComfortMarginMeters;
+        float contactY = MathF.Max(court.BallRadius * 2f, contactHeightOverride ?? defaultContactY);
         var contactTarget = new Vec3(attackSpotXZ.X, contactY, attackSpotXZ.Z);
 
         Vec3 idealVel;

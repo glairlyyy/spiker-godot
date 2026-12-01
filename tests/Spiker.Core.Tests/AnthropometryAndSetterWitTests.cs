@@ -93,6 +93,59 @@ public class AnthropometryAndSetterWitTests
     }
 
     [Fact]
+    public void ShortWsWithShortRunway_GetsSetComfortablyInsideRealReach()
+    {
+        var court = CourtSpec.Default4v4;
+        var setter = new PlayerDef("s", "S1", Role.Setter, new PlayerStats(72f, 82f, 80f, 84f, 88f), PlayerHabits.High);
+        var shortWs = new PlayerDef(
+            "ws_short", "WS2", Role.WingSpiker,
+            new PlayerStats(70f, 66f, 62f, 66f, 62f),
+            PlayerHabits.Medium,
+            Body: new BodyProfile(HeightMeters: 1.68f, WingspanRatio: 1.02f, Build: BodyBuild.Slim, IsRightHanded: false));
+        var mb = new PlayerDef("mb", "MB1", Role.MiddleBlocker, new PlayerStats(70f, 66f, 66f, 64f, 64f, StaminaRatio: 0.12f));
+        var ws2 = new PlayerDef("ws2", "WS1", Role.WingSpiker, new PlayerStats(70f, 66f, 66f, 64f, 64f, StaminaRatio: 0.12f));
+
+        var teamA = new TeamDef("A", CourtSide.TeamA, new[] { shortWs, setter, mb, ws2 });
+        var teamB = TeamPresets.CreateMedium(CourtSide.TeamB);
+        var atkSpot = Formations.AttackSpot(teamA, 0, court, isFrontRow: true);
+
+        // Short WS is already close to the attack spot (only 0.4m runway, standing still -> 0 approach momentum)
+        var activeAgents = new List<AgentSnapshot>
+        {
+            MakeSnapshot(0, shortWs, new Vec3(atkSpot.X, 0f, atkSpot.Z - 0.4f), isFrontRow: true) with { CurrentApproachMomentum01 = 0f, TakeoffMomentum01 = 0f },
+            MakeSnapshot(1, setter, new Vec3(0.8f, 0f, -0.7f), isFrontRow: false),
+            MakeSnapshot(2, mb, new Vec3(0.0f, 0f, -1.5f), isFrontRow: true),
+            MakeSnapshot(3, ws2, new Vec3(2.4f, 0f, -3.2f), isFrontRow: false)
+        };
+        var defAgents = new List<AgentSnapshot>
+        {
+            MakeSnapshot(0, teamB.Roster[0], new Vec3(-2.2f, 0f, 0.7f), isFrontRow: true),
+            MakeSnapshot(1, teamB.Roster[1], new Vec3(0.6f, 0f, 0.7f), isFrontRow: true),
+            MakeSnapshot(2, teamB.Roster[2], new Vec3(2.0f, 0f, 3.6f), isFrontRow: false),
+            MakeSnapshot(3, teamB.Roster[3], new Vec3(-1.5f, 0f, 3.6f), isFrontRow: false)
+        };
+
+        var snap = new CourtSnapshot(
+            CourtSide.TeamA,
+            new Vec3(0.8f, 2.2f, -0.7f),
+            new Vec3(0f, -1f, 0f),
+            teamA, teamB, activeAgents, defAgents,
+            TeamOrders.Default, TeamOrders.Default,
+            CourtSide.TeamA, IsServeFlight: false, TouchCount: 2);
+
+        var decision = OffenseDecision.DecideSetExecution(
+            snap, setterIndex: 1, attackerIndex: 0, decoyIndex: -1,
+            AttackTempo.ThirdHigh, QuickZone.A, SetDirection.FrontSet,
+            offensePlan: null, inSystem: true, court: court, rng: new Random(7));
+
+        Assert.True(decision.SetPlan.HasValue);
+        var shortRig = RigConfig.FromBodyProfile(shortWs.EffectiveBody);
+        float standingStrikeApex = JumpTiming.ComputeAttackerStrikeApexY(shortWs.Stats.ToPhysicalProfile(body: shortWs.EffectiveBody), shortRig, approachMomentum01: 0f);
+        Assert.True(decision.SetPlan.Value.ContactTarget.Y <= standingStrikeApex - court.BallRadius,
+            $"Set height ({decision.SetPlan.Value.ContactTarget.Y:F2}m) should be comfortably inside short WS standing strike reach ({standingStrikeApex - court.BallRadius:F2}m).");
+    }
+
+    [Fact]
     public void HighWitSetter_SwitchesToViableTeammate_WhenPlannedSpikerIsExhausted()
     {
         var court = CourtSpec.Default4v4;

@@ -132,6 +132,7 @@
   "SetterAttackerMinClearanceOverNetMeters": 0.08,
   "SetterAttackerMinStaminaRatio": 0.25,
   "SetterFatigueReadErrorScale": 0.75,
+  "SetterStrikeComfortMarginMeters": 0.14,
 
   "SoftReceiveRecoveryBaseSec": 0.22,
   "SoftReceiveRecoverySpanSec": 0.08,

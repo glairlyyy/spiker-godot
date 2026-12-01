@@ -272,13 +272,27 @@ public static class OffenseDecision
         float setterLiveWit = setterAgent.LiveDef.Stats.Wit;
         bool positiveWitRead = setterLiveWit >= sCfg.SetterWitPositiveThreshold;
 
+        static float EstimateExpectedApproachMomentum(AgentSnapshot cand, Vec3? targetSpotXZ = null)
+        {
+            if (targetSpotXZ.HasValue)
+            {
+                float rdx = targetSpotXZ.Value.X - cand.Position.X;
+                float rdz = targetSpotXZ.Value.Z - cand.Position.Z;
+                float runwayDist = MathF.Sqrt(rdx * rdx + rdz * rdz);
+                float runwayCap = System.Math.Clamp(runwayDist / 3.0f, 0f, 0.72f);
+                return MathF.Max(cand.CurrentApproachMomentum01, runwayCap);
+            }
+            return MathF.Max(cand.CurrentApproachMomentum01, cand.IsFrontRow ? 0.55f : 0.65f);
+        }
+
         static (bool Viable, float StrikeApexY, float Score) EvalSpiker(
             AgentSnapshot cand,
             CourtSpec c,
-            StatScalingConfig sc)
+            StatScalingConfig sc,
+            Vec3? targetSpotXZ = null)
         {
             var rig = cand.RigConfig ?? RigConfig.FromBodyProfile(cand.LiveDef.EffectiveBody, sc);
-            float mom = cand.IsFrontRow ? 0.85f : 0.78f;
+            float mom = EstimateExpectedApproachMomentum(cand, targetSpotXZ);
             float apexY = JumpController.ComputeStrikeApexY(cand.Profile, rig, mom);
             float clearance = apexY - (c.NetHeight + c.BallRadius);
             bool viable = clearance >= sc.SetterAttackerMinClearanceOverNetMeters
@@ -288,7 +302,9 @@ public static class OffenseDecision
             return (viable, apexY, score);
         }
 
-        var plannedEval = EvalSpiker(attackerAgent, court, sCfg);
+        var plannedSpotHint = ResolvePlannedAttackSpotXZ(
+            snapshot, setterAgent, safeAttackerIdx, attackerAgent, effectiveTempo, plannedZone, offensePlan, court);
+        var plannedEval = EvalSpiker(attackerAgent, court, sCfg, plannedSpotHint);
         if (positiveWitRead)
         {
             if (!plannedEval.Viable)
@@ -402,7 +418,7 @@ public static class OffenseDecision
             // Negative Wit path: misreads tired spiker's jump height toward fresh stats and sticks with planned target.
             var atkRig = attackerAgent.RigConfig ?? RigConfig.FromBodyProfile(attackerAgent.LiveDef.EffectiveBody, sCfg);
             var freshProf = (attackerAgent.LiveDef.Stats with { StaminaRatio = 1.0f }).ToPhysicalProfile(sCfg, attackerAgent.LiveDef.EffectiveBody);
-            float expectedMom = attackerAgent.IsFrontRow ? 0.85f : 0.78f;
+            float expectedMom = EstimateExpectedApproachMomentum(attackerAgent, plannedSpotHint);
             float freshApexY = JumpController.ComputeStrikeApexY(freshProf, atkRig, expectedMom);
             float witDeficit01 = System.Math.Clamp(
                 (sCfg.SetterWitPositiveThreshold - setterLiveWit) / MathF.Max(1f, sCfg.SetterWitPositiveThreshold - PlayerStats.MinStat),
@@ -421,7 +437,6 @@ public static class OffenseDecision
         }
 
         var attackerRig = attackerAgent.RigConfig ?? RigConfig.FromBodyProfile(attackerAgent.LiveDef.EffectiveBody, sCfg);
-        float attackerExpectedMom = attackerAgent.IsFrontRow ? 0.85f : 0.78f;
 
         Vec3 attackSpotXZ = ResolvePlannedAttackSpotXZ(
             snapshot,
@@ -432,6 +447,7 @@ public static class OffenseDecision
             plannedZone,
             selectedAttackerIdx == safeAttackerIdx ? offensePlan : null,
             court);
+        float attackerExpectedMom = EstimateExpectedApproachMomentum(attackerAgent, attackSpotXZ);
 
         var setPlan = RallyBrain.ComputeTempoSet(
             setter: setterAgent.LiveDef,
@@ -454,7 +470,8 @@ public static class OffenseDecision
         Vec3 actualVel = setPlan.Shot.ActualVelocity;
         float setApexY = snapshot.BallPosition.Y + (actualVel.Y > 0f ? (actualVel.Y * actualVel.Y) / (2f * g) : 0f);
         float strikeApexY = JumpController.ComputeStrikeApexY(attackerAgent.Profile, attackerRig, attackerExpectedMom);
-        float targetContactY = System.Math.Min(strikeApexY, setApexY);
+        float comfortableStrikeY = MathF.Max(court.BallRadius * 2f, strikeApexY - court.BallRadius - sCfg.SetterStrikeComfortMarginMeters);
+        float targetContactY = System.Math.Min(comfortableStrikeY, setApexY);
 
         var landingPred = BallTrajectory.PredictLanding(snapshot.BallPosition, actualVel, targetContactY, g);
         Vec3 targetContactSpot;
