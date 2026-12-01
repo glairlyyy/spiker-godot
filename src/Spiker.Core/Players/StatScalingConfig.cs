@@ -162,7 +162,36 @@ public sealed record StatScalingConfig(
     float HardReceiveRecoverySpanSec = 0.16f,
     float HardReceiveSpeedMinMps = 10.0f,
     float HardReceiveSpeedMaxMps = 22.0f,
-    float LandingActionLockoutFraction = 0.55f
+    float LandingActionLockoutFraction = 0.55f,
+
+    // Natural Movement, Gait Hysteresis, Waypoint Rounding, Split-Step & Animation Polish
+    float DecelBase = 18.0f,
+    float DecelAgiSpan = 12.0f,
+    float TurnRateBaseRadPerSec = 6.5f,
+    float TurnRateAgiSpanRadPerSec = 6.0f,
+    float BodyTrackRatio = 0.55f,
+    float BodyTrackMaxDeltaRad = 0.65f,
+    float BlockBodyTrackRatio = 0.35f,
+    float BlockBodyTrackMaxDeltaRad = 0.20f,
+    float GaitForwardDotThreshold = 0.45f,
+    float GaitHysteresisMargin = 0.12f,
+    float MovePoseEnterSpeedMps = 0.45f,
+    float MovePoseExitSpeedMps = 0.22f,
+    float WaypointLookaheadSec = 0.24f,
+    float SplitStepHopHeightMeters = 0.10f,
+    float SplitStepBaseErrorSec = 0.14f,
+    float SplitStepMinErrorSec = 0.015f,
+    float SplitStepPenaltyScale = 0.85f,
+    float WalkSpeedRatio = 0.34f,
+    float BetweenRallyTimeoutSec = 3.2f,
+    float BetweenRallyArriveDistMeters = 0.28f,
+    float StrideLengthLegRatio = 1.65f,
+    float AccelLeanForwardRadPerMps2 = 0.016f,
+    float AccelLeanSideRadPerMps2 = 0.014f,
+    float AccelLeanMaxRad = 0.22f,
+    float IdleBreathFreqRad = 2.2f,
+    float IdleBreathAmp = 0.022f,
+    float IdleSwayAmp = 0.025f
 )
 {
     private static readonly JsonSerializerOptions ReadOptions = new()

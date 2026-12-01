@@ -1,5 +1,6 @@
 using System;
 using Spiker.Core.Math;
+using Spiker.Core.Players;
 
 namespace Spiker.Core.Animation;
 
@@ -10,6 +11,23 @@ namespace Spiker.Core.Animation;
 public static class RigPoseSolver
 {
     private const float DegToRad = MathF.PI / 180f;
+
+    /// <summary>
+    /// Computes the stride cycle phase increment (radians) synchronized to real ground speed and leg length
+    /// so foot swing cadence matches travel velocity without foot-sliding.
+    /// </summary>
+    public static float ComputeStridePhaseDelta(
+        float horizontalSpeedMps,
+        float dt,
+        RigConfig? config = null,
+        StatScalingConfig? scaling = null)
+    {
+        var cfg = config ?? RigConfig.Default;
+        var sCfg = scaling ?? StatScalingConfig.Default;
+        float legLen = cfg.ThighLengthMeters + cfg.ShinLengthMeters;
+        float strideLen = MathF.Max(0.40f, legLen * sCfg.StrideLengthLegRatio);
+        return (2f * MathF.PI * MathF.Max(0f, horizontalSpeedMps) / strideLen) * MathF.Max(0f, dt);
+    }
 
     /// <summary>
     /// Transforms a character-local position into world coordinates around <paramref name="agentWorldPos"/>
@@ -50,6 +68,7 @@ public static class RigPoseSolver
     public static PlayerRigPose Solve(RigPoseInput input, RigConfig? config = null)
     {
         var cfg = config ?? RigConfig.Default;
+        var sCfg = input.Scaling ?? StatScalingConfig.Default;
         float swingF = System.Math.Clamp(input.SwingFactor, 0.55f, 1.0f);
         float loadF = System.Math.Clamp(input.LoadDepthFactor, 0.60f, 1.0f);
         float elapsed = System.Math.Max(0f, input.ActionElapsedSec);
@@ -92,8 +111,12 @@ public static class RigPoseSolver
         {
             case PlayerPoseAction.Idle:
             {
-                hipsY = cfg.HipsHeightMeters - 0.12f;
-                torsoX = 0.42f;
+                float breath = MathF.Sin(input.TotalTimeSec * sCfg.IdleBreathFreqRad + input.IdlePhaseOffsetRad) * sCfg.IdleBreathAmp;
+                float sway = MathF.Sin(input.TotalTimeSec * sCfg.IdleBreathFreqRad * 0.5f + input.IdlePhaseOffsetRad) * sCfg.IdleSwayAmp;
+                hipsY = cfg.HipsHeightMeters - 0.12f + breath * 0.45f;
+                hipsZ = sway * 0.4f;
+                torsoX = 0.42f - breath;
+                torsoZ = sway;
                 leftHipX = -0.34f;
                 rightHipX = -0.34f;
                 leftKneeX = 0.58f;
@@ -104,6 +127,27 @@ public static class RigPoseSolver
                 rightShoulderZ = 0.06f;
                 leftElbowX = -0.16f;
                 rightElbowX = -0.16f;
+                break;
+            }
+
+            case PlayerPoseAction.RelaxedIdle:
+            {
+                float breath = MathF.Sin(input.TotalTimeSec * sCfg.IdleBreathFreqRad + input.IdlePhaseOffsetRad) * sCfg.IdleBreathAmp;
+                float sway = MathF.Sin(input.TotalTimeSec * sCfg.IdleBreathFreqRad * 0.5f + input.IdlePhaseOffsetRad) * sCfg.IdleSwayAmp;
+                hipsY = cfg.HipsHeightMeters - 0.03f + breath * 0.35f;
+                hipsZ = sway * 0.5f;
+                torsoX = 0.08f - breath * 0.7f;
+                torsoZ = sway * 1.1f;
+                leftHipX = -0.08f;
+                rightHipX = -0.08f;
+                leftKneeX = 0.15f;
+                rightKneeX = 0.15f;
+                leftShoulderX = -0.06f;
+                rightShoulderX = -0.06f;
+                leftShoulderZ = -0.08f;
+                rightShoulderZ = 0.08f;
+                leftElbowX = -0.12f;
+                rightElbowX = -0.12f;
                 break;
             }
 
@@ -394,6 +438,53 @@ public static class RigPoseSolver
                 rightElbowX = -0.55f;
                 break;
             }
+
+            case PlayerPoseAction.Walk:
+            {
+                float walkScale = System.Math.Clamp(input.HorizontalSpeed / MathF.Max(0.5f, cfg.MinMaxRunSpeedRef * sCfg.WalkSpeedRatio), 0f, 1.15f);
+                float s = MathF.Sin(input.MoveCyclePhase);
+                float bob = MathF.Abs(MathF.Cos(input.MoveCyclePhase)) * 0.018f * walkScale;
+                hipsY = cfg.HipsHeightMeters - 0.02f + bob;
+                torsoX = 0.06f;
+                leftHipX = -0.05f - s * 0.34f * walkScale;
+                rightHipX = -0.05f + s * 0.34f * walkScale;
+                leftKneeX = 0.12f + MathF.Max(0f, s) * 0.36f * walkScale;
+                rightKneeX = 0.12f + MathF.Max(0f, -s) * 0.36f * walkScale;
+                leftShoulderX = -0.06f + s * 0.24f * walkScale;
+                rightShoulderX = -0.06f - s * 0.24f * walkScale;
+                leftShoulderZ = -0.06f;
+                rightShoulderZ = 0.06f;
+                leftElbowX = -0.18f;
+                rightElbowX = -0.18f;
+                break;
+            }
+
+            case PlayerPoseAction.SplitStep:
+            {
+                hipsY = cfg.HipsHeightMeters - 0.14f;
+                torsoX = 0.38f;
+                leftHipX = -0.44f;
+                rightHipX = -0.44f;
+                leftKneeX = 0.72f;
+                rightKneeX = 0.72f;
+                leftShoulderX = -0.42f;
+                rightShoulderX = -0.42f;
+                leftShoulderZ = -0.16f;
+                rightShoulderZ = 0.16f;
+                leftElbowX = -0.45f;
+                rightElbowX = -0.45f;
+                break;
+            }
+        }
+
+        // Physical acceleration lean / lateral banking during grounded locomotion
+        if (input.Action is PlayerPoseAction.Run or PlayerPoseAction.Walk or PlayerPoseAction.Backpedal
+            or PlayerPoseAction.SideShuffleLeft or PlayerPoseAction.SideShuffleRight)
+        {
+            float fwdLean = System.Math.Clamp(input.LocalForwardAccel * sCfg.AccelLeanForwardRadPerMps2, -sCfg.AccelLeanMaxRad, sCfg.AccelLeanMaxRad);
+            float sideLean = System.Math.Clamp(-input.LocalLeftAccel * sCfg.AccelLeanSideRadPerMps2, -sCfg.AccelLeanMaxRad, sCfg.AccelLeanMaxRad);
+            torsoX += fwdLean;
+            torsoZ += sideLean;
         }
 
         // Clamped anatomical head look-at (+Z forward, +Y up, +X left):

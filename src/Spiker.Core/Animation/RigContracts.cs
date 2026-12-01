@@ -21,7 +21,10 @@ public enum PlayerPoseAction
     DiveReach,
     Backpedal,
     SideShuffleLeft,
-    SideShuffleRight
+    SideShuffleRight,
+    Walk,
+    SplitStep,
+    RelaxedIdle
 }
 
 /// <summary>
@@ -125,7 +128,12 @@ public readonly record struct RigPoseInput(
     float SwingFollowDurationSec = 0f,
     float DiveExtendDurationSec = 0f,
     float HeadLookYawRad = 0f,
-    float HeadLookPitchRad = 0f);
+    float HeadLookPitchRad = 0f,
+    float LocalForwardAccel = 0f,
+    float LocalLeftAccel = 0f,
+    float IdlePhaseOffsetRad = 0f,
+    float TotalTimeSec = 0f,
+    StatScalingConfig? Scaling = null);
 
 /// <summary>
 /// Solved local-space joint rotations, root offset, and forward-kinematics hitbox anchors.

@@ -1,4 +1,5 @@
 using Spiker.Core.AI;
+using Spiker.Core.Animation;
 using Spiker.Core.Court;
 using Spiker.Core.Match;
 using Spiker.Core.Math;
@@ -21,12 +22,55 @@ public sealed record FoundationConfig(
 }
 
 /// <summary>
+/// Pure split-step hop physics and Wit-driven landing timing stagger relative to opponent contact.
+/// </summary>
+public readonly record struct SplitStepPlan(
+    float HopVelocityY,
+    float FlightDurationSec,
+    float TimingErrorSec,
+    float PostLandReactionDelaySec);
+
+/// <summary>
 /// Layer 1 (Foundation Control): low-level locomotion primitives including 3-mode footwork evaluation,
 /// arrive/seek velocity control, tangential teammate sidestep avoidance, hard shoulder-to-shoulder non-overlap,
-/// and net boundary clamping. Strictly one-way: never imports Movement or Decision layers.
+/// net boundary clamping, and Wit-timed split-step computation. Strictly one-way: never imports Movement or Decision layers.
 /// </summary>
 public static class FoundationControl
 {
+    /// <summary>
+    /// Computes deterministic Wit-timed split-step hop kinematics and post-landing reaction stagger.
+    /// High Wit lands synchronized with opponent contact (near-zero stagger); low Wit lands slightly early/late.
+    /// </summary>
+    public static SplitStepPlan ComputeSplitStep(
+        PlayerStats liveStats,
+        float gravity,
+        int seed,
+        StatScalingConfig? scaling = null)
+    {
+        var cfg = scaling ?? StatScalingConfig.Default;
+        float g = MathF.Max(0.1f, gravity);
+        float hopVelY = MathF.Sqrt(2f * g * MathF.Max(0.01f, cfg.SplitStepHopHeightMeters));
+        float flightDur = 2f * hopVelY / g;
+
+        float wit = PlayerStats.ClampStat(liveStats.Wit);
+        float witN = (wit - PlayerStats.MinStat) / (PlayerStats.MaxStat - PlayerStats.MinStat);
+        float maxErr = cfg.SplitStepBaseErrorSec - (cfg.SplitStepBaseErrorSec - cfg.SplitStepMinErrorSec) * witN;
+
+        // Deterministic hash in [-1, 1] per player/rally so defenders never stagger identically
+        unchecked
+        {
+            uint h = (uint)seed * 2654435761u;
+            h ^= h >> 13;
+            h *= 1274126177u;
+            h ^= h >> 16;
+            float unit01 = (h & 0xFFFFu) / 65535f;
+            float signedUnit = unit01 * 2f - 1f;
+            float timingErr = signedUnit * maxErr;
+            float postLandDelay = MathF.Abs(timingErr) * cfg.SplitStepPenaltyScale;
+            return new SplitStepPlan(hopVelY, flightDur, timingErr, postLandDelay);
+        }
+    }
+
     /// <summary>
     /// Evaluates the optimal 3-mode volleyball footwork gait, body facing yaw, speed multiplier, and head look-at angles.
     /// </summary>
@@ -40,7 +84,10 @@ public static class FoundationControl
         bool isCurvedApproach,
         CourtSpec court,
         PhysicalProfile profile,
-        StatScalingConfig? scaling = null)
+        StatScalingConfig? scaling = null,
+        MovementGait previousGait = MovementGait.Idle,
+        RigConfig? rigConfig = null,
+        bool isWalking = false)
     {
         return LocomotionSolver.EvaluateFootwork(
             agentPos,
@@ -52,7 +99,10 @@ public static class FoundationControl
             isCurvedApproach,
             court,
             profile,
-            scaling);
+            scaling,
+            previousGait,
+            rigConfig,
+            isWalking);
     }
 
     /// <summary>
@@ -169,9 +219,9 @@ public static class FoundationControl
     }
 
     /// <summary>
-    /// Executes one pure grounded locomotion step: evaluates footwork gait, computes arrive/seek velocity with
-    /// teammate sidestep separation, accelerates current horizontal velocity, integrates position, and applies
-    /// hard body non-overlap and net clearance clamping.
+    /// Executes one pure grounded locomotion step: evaluates footwork gait with hysteresis, rounds waypoint corners,
+    /// computes arrive/seek velocity with separate acceleration/deceleration and teammate sidestep separation,
+    /// integrates position, and applies hard body non-overlap and net clearance clamping.
     /// </summary>
     public static FoundationMotionResult StepGroundedMotion(
         Vec3 agentPos,
@@ -188,9 +238,14 @@ public static class FoundationControl
         PhysicalProfile profile,
         IReadOnlyList<(int RosterIndex, Vec3 Position)> teammates,
         StatScalingConfig? scaling = null,
-        FoundationConfig? foundationConfig = null)
+        FoundationConfig? foundationConfig = null,
+        Vec3? nextWaypoint = null,
+        MovementGait previousGait = MovementGait.Idle,
+        RigConfig? rigConfig = null,
+        bool isWalking = false)
     {
         var cfg = foundationConfig ?? FoundationConfig.Default;
+        var sCfg = scaling ?? StatScalingConfig.Default;
         float dx = targetPos.X - agentPos.X;
         float dz = targetPos.Z - agentPos.Z;
         float dist = MathF.Sqrt(dx * dx + dz * dz);
@@ -198,6 +253,28 @@ public static class FoundationControl
         var moveDir = dist > cfg.ArriveStopDistMeters
             ? new Vec3(dx / dist, 0f, dz / dist)
             : Vec3.Zero;
+
+        // Smooth waypoint corner rounding: bend steering smoothly toward the next segment within lookahead distance
+        if (hasMoreWaypoints && nextWaypoint.HasValue && dist > cfg.ArriveStopDistMeters)
+        {
+            float currentSpeed = MathF.Sqrt(currentVel.X * currentVel.X + currentVel.Z * currentVel.Z);
+            float lookaheadDist = MathF.Max(cfg.NearTargetDistMeters, currentSpeed * sCfg.WaypointLookaheadSec);
+            if (dist < lookaheadDist && lookaheadDist > 1e-4f)
+            {
+                float ndx = nextWaypoint.Value.X - targetPos.X;
+                float ndz = nextWaypoint.Value.Z - targetPos.Z;
+                float nLen = MathF.Sqrt(ndx * ndx + ndz * ndz);
+                if (nLen > 0.05f)
+                {
+                    var nextDir = new Vec3(ndx / nLen, 0f, ndz / nLen);
+                    float blend = (1f - dist / lookaheadDist) * 0.65f;
+                    var blended = moveDir * (1f - blend) + nextDir * blend;
+                    float bLen = blended.Length();
+                    if (bLen > 1e-4f)
+                        moveDir = blended * (1f / bLen);
+                }
+            }
+        }
 
         var footwork = EvaluateFootwork(
             agentPos,
@@ -209,15 +286,19 @@ public static class FoundationControl
             isCurvedApproach,
             court,
             profile,
-            scaling);
+            scaling,
+            previousGait,
+            rigConfig,
+            isWalking);
 
         var desiredVel = Vec3.Zero;
         if (dist > cfg.ArriveStopDistMeters)
         {
             float maxGaitSpeed = profile.MaxRunSpeed * footwork.SpeedMultiplier;
+            float brakeDecel = MathF.Max(0.1f, profile.Deceleration);
             float targetSpeed = hasMoreWaypoints
                 ? maxGaitSpeed
-                : MathF.Min(maxGaitSpeed, MathF.Sqrt(2f * profile.Acceleration * dist));
+                : MathF.Min(maxGaitSpeed, MathF.Sqrt(2f * brakeDecel * dist));
             desiredVel = moveDir * targetSpeed;
         }
 
@@ -236,8 +317,12 @@ public static class FoundationControl
         }
 
         float safeDt = MathF.Max(0f, dt);
-        float maxVelDelta = profile.Acceleration * safeDt;
         var currentHoriz = new Vec3(currentVel.X, 0f, currentVel.Z);
+        float curSpeedSq = currentHoriz.LengthSquared();
+        float desSpeedSq = desiredVel.LengthSquared();
+        bool isBraking = desSpeedSq < curSpeedSq || Vec3.Dot(desiredVel - currentHoriz, currentHoriz) < 0f;
+        float rate = isBraking ? profile.Deceleration : profile.Acceleration;
+        float maxVelDelta = rate * safeDt;
         var nextHoriz = MoveToward(currentHoriz, desiredVel, maxVelDelta);
 
         var candidatePos = new Vec3(

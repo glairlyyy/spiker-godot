@@ -10,6 +10,16 @@ using Spiker.Core.Players;
 namespace Spiker.Godot;
 
 /// <summary>
+/// High-level idle posture state for an agent when not actively moving or performing a skill.
+/// </summary>
+public enum AgentIdleStance
+{
+    Ready = 0,
+    Relaxed = 1,
+    BetweenRally = 2
+}
+
+/// <summary>
 /// Physical player agent driven directly by Spiker.Core.Players.PhysicalProfile, Layer-1 FoundationControl,
 /// and Spiker.Core.Animation.RigPoseSolver: articulated 12-joint arms/legs, pro footwork gaits,
 /// head look-at ball tracking, progressive Block arm spread with dual Jolt Block Hand hitboxes,
@@ -37,7 +47,7 @@ public partial class PlayerAgent : Node3D
     {
         get
         {
-            if (!IsGrounded)
+            if (!IsGrounded && !_isSplitStepping)
             {
                 float g = MathF.Max(0.1f, _gravity);
                 float h = MathF.Max(0f, GlobalPosition.Y);
@@ -65,6 +75,15 @@ public partial class PlayerAgent : Node3D
     private Vector3 _moveTarget;
     private Vector3 _lookTargetPos = new(0f, 2.4f, 0f);
     private bool _isCurvedApproach;
+    private bool _isWalkingBack;
+    private AgentIdleStance _idleStance = AgentIdleStance.Relaxed;
+    private bool _isSplitStepping;
+    private float _pendingSplitStepDelaySec;
+    private Vector3 _prevHorizVel;
+    private float _smoothedLocalFwdAccel;
+    private float _smoothedLocalLeftAccel;
+    private float _totalTimeSec;
+    private float _idlePhaseOffsetRad;
     private FootworkDecision _lastFootwork;
     private readonly Queue<Vector3> _moveWaypoints = new();
     private float _reactionTimer;
@@ -94,6 +113,37 @@ public partial class PlayerAgent : Node3D
     public void SetTeammates(IReadOnlyList<PlayerAgent> teammates) => _teammates = teammates;
     public void SetLookTarget(Vector3 ballWorldPos) => _lookTargetPos = ballWorldPos;
     public void SetCurvedApproach(bool isCurved) => _isCurvedApproach = isCurved;
+    public void SetIdleStance(AgentIdleStance stance) => _idleStance = stance;
+
+    public void SetWalkTarget(Vector3 target)
+    {
+        _moveWaypoints.Clear();
+        _isCurvedApproach = false;
+        _isWalkingBack = true;
+        _idleStance = AgentIdleStance.BetweenRally;
+        _moveTarget = new Vector3(target.X, 0f, target.Z);
+    }
+
+    public bool IsAtMoveTarget(float toleranceMeters)
+    {
+        float dx = _moveTarget.X - GlobalPosition.X;
+        float dz = _moveTarget.Z - GlobalPosition.Z;
+        return dx * dx + dz * dz <= toleranceMeters * toleranceMeters;
+    }
+
+    public void TriggerSplitStep(int seed)
+    {
+        if (!IsGrounded || _recoveryTimer > 0f || _actionDelayTimer > 0f || IsBlocking || _isWalkingBack || _isSplitStepping)
+            return;
+
+        RefreshProfile();
+        var liveStats = LiveState?.LiveStats ?? Def.Stats;
+        var plan = FoundationControl.ComputeSplitStep(liveStats, _gravity, seed, _statScaling);
+        Velocity = new Vector3(Velocity.X * 0.5f, plan.HopVelocityY, Velocity.Z * 0.5f);
+        _isSplitStepping = true;
+        _pendingSplitStepDelaySec = plan.PostLandReactionDelaySec;
+        SetPoseAction(PlayerPoseAction.SplitStep, plan.FlightDurationSec);
+    }
 
     /// <summary>
     /// Captures a read-only Layer-0 snapshot of this agent for the pure C# AI pipeline.
@@ -217,6 +267,7 @@ public partial class PlayerAgent : Node3D
         _gravity = gravity;
         _blockTuning = blockTuning ?? BlockTuning.Default;
         _facingYawRad = DefaultNetFacingYaw();
+        _idlePhaseOffsetRad = ((int)side * 3 + rosterIndex) * 1.37f;
 
         Name = def.Id;
         GlobalPosition = new Vector3(startPos.X, 0f, startPos.Z);
@@ -369,6 +420,7 @@ public partial class PlayerAgent : Node3D
     public void SetMoveTarget(Vector3 target, bool applyReactionDelay, float extraReactionDelaySec = 0f)
     {
         _moveWaypoints.Clear();
+        _isWalkingBack = false;
         var flatTarget = new Vector3(target.X, 0f, target.Z);
         if (applyReactionDelay && flatTarget.DistanceTo(_moveTarget) > 0.65f)
             _reactionTimer = MathF.Max(_reactionTimer, Profile.ReactionDelaySec + extraReactionDelaySec);
@@ -381,6 +433,7 @@ public partial class PlayerAgent : Node3D
     public void SetMoveWaypoints(IReadOnlyList<Vec3> waypoints, bool applyReactionDelay = false)
     {
         _moveWaypoints.Clear();
+        _isWalkingBack = false;
         if (waypoints == null || waypoints.Count == 0)
             return;
 
@@ -432,6 +485,9 @@ public partial class PlayerAgent : Node3D
         Velocity = new Vector3(xVel, jumpVelY, zVel);
         _wasAirborne = true;
         _isCurvedApproach = false;
+        _isWalkingBack = false;
+        _isSplitStepping = false;
+        _pendingSplitStepDelaySec = 0f;
         _facingYawRad = DefaultNetFacingYaw();
         SetBlockActive(asBlock);
         SetPoseAction(asBlock ? PlayerPoseAction.BlockReach : PlayerPoseAction.SpikeWindup, 0f);
@@ -450,6 +506,9 @@ public partial class PlayerAgent : Node3D
         _moveTarget = GlobalPosition;
         _moveWaypoints.Clear();
         Velocity = Vector3.Zero;
+        _prevHorizVel = Vector3.Zero;
+        _smoothedLocalFwdAccel = 0f;
+        _smoothedLocalLeftAccel = 0f;
         _reactionTimer = 0f;
         _recoveryTimer = 0f;
         _actionDelayTimer = 0f;
@@ -459,13 +518,16 @@ public partial class PlayerAgent : Node3D
         _wasFakedOut = false;
         _usedDoubleJumpThisRally = false;
         _isCurvedApproach = false;
+        _isWalkingBack = false;
+        _isSplitStepping = false;
+        _pendingSplitStepDelaySec = 0f;
         TakeoffMomentum01 = 0f;
         _poseHoldTimer = 0f;
         _actionTimer = 0f;
         _calloutTag = "";
         _calloutTimer = 0f;
         _facingYawRad = DefaultNetFacingYaw();
-        PoseAction = PlayerPoseAction.Idle;
+        PoseAction = _idleStance == AgentIdleStance.Ready ? PlayerPoseAction.Idle : PlayerPoseAction.RelaxedIdle;
         SetBlockActive(false);
         RefreshLabel();
         UpdateRigPose(0f);
@@ -530,6 +592,8 @@ public partial class PlayerAgent : Node3D
         if (_poseHoldTimer > 0f)
             _poseHoldTimer = MathF.Max(0f, _poseHoldTimer - dt);
 
+        _totalTimeSec += dt;
+
         Vector3 vel = Velocity;
         Vector3 toTarget = new Vector3(_moveTarget.X - GlobalPosition.X, 0f, _moveTarget.Z - GlobalPosition.Z);
         float dist = toTarget.Length();
@@ -546,7 +610,9 @@ public partial class PlayerAgent : Node3D
                     dist = toTarget.Length();
                 }
 
-                // Delegate all Layer-1 grounded footwork, arrival, and teammate separation to pure C# FoundationControl
+                Vec3? nextWp = _moveWaypoints.Count > 0 ? _moveWaypoints.Peek().ToCore() : null;
+
+                // Delegate all Layer-1 grounded footwork, corner rounding, accel/decel, and teammate separation to pure C# FoundationControl
                 var motion = FoundationControl.StepGroundedMotion(
                     agentPos: GlobalPosition.ToCore(),
                     currentVel: vel.ToCore(),
@@ -561,21 +627,24 @@ public partial class PlayerAgent : Node3D
                     court: _court,
                     profile: Profile,
                     teammates: mateList,
-                    scaling: _statScaling);
+                    scaling: _statScaling,
+                    nextWaypoint: nextWp,
+                    previousGait: _lastFootwork.Gait,
+                    rigConfig: RigConfig,
+                    isWalking: _isWalkingBack);
 
                 _lastFootwork = motion.Footwork;
-                Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
-                Vector3 nextHoriz = horizVel.MoveToward(motion.DesiredVelocity.ToGodot(), Profile.Acceleration * dt);
-                vel.X = nextHoriz.X;
-                vel.Z = nextHoriz.Z;
+                vel.X = motion.DesiredVelocity.X;
+                vel.Z = motion.DesiredVelocity.Z;
             }
             else
             {
                 _lastFootwork = FoundationControl.EvaluateFootwork(
                     GlobalPosition.ToCore(), Vec3.Zero, 0f, _lookTargetPos.ToCore(),
-                    Side, IsBlocking, false, _court, Profile, _statScaling);
-                vel.X = Mathf.MoveToward(vel.X, 0f, Profile.Acceleration * dt);
-                vel.Z = Mathf.MoveToward(vel.Z, 0f, Profile.Acceleration * dt);
+                    Side, IsBlocking, false, _court, Profile, _statScaling,
+                    _lastFootwork.Gait, RigConfig, _isWalkingBack);
+                vel.X = Mathf.MoveToward(vel.X, 0f, Profile.Deceleration * dt);
+                vel.Z = Mathf.MoveToward(vel.Z, 0f, Profile.Deceleration * dt);
             }
         }
         else
@@ -583,7 +652,8 @@ public partial class PlayerAgent : Node3D
             // Keep head look-at tracking the live ball while preserving ballistic mid-air horizontal carry
             _lastFootwork = FoundationControl.EvaluateFootwork(
                 GlobalPosition.ToCore(), Vec3.Zero, 0f, _lookTargetPos.ToCore(),
-                Side, IsBlocking, false, _court, Profile, _statScaling);
+                Side, IsBlocking, false, _court, Profile, _statScaling,
+                _lastFootwork.Gait, RigConfig, false);
         }
 
         if (!IsGrounded || vel.Y > 0f)
@@ -592,7 +662,7 @@ public partial class PlayerAgent : Node3D
         Vector3 nextPos = FoundationControl.ResolveBodyOverlapAndNetClamp(
             (GlobalPosition + vel * dt).ToCore(), RosterIndex, Side, mateList).ToGodot();
 
-        if (nextPos.Y > 0.05f)
+        if (nextPos.Y > 0.05f && !_isSplitStepping)
             _wasAirborne = true;
 
         if (nextPos.Y <= 0f)
@@ -602,7 +672,16 @@ public partial class PlayerAgent : Node3D
             if (IsBlocking)
                 SetBlockActive(false);
 
-            if (_wasAirborne)
+            if (_isSplitStepping)
+            {
+                _isSplitStepping = false;
+                if (_pendingSplitStepDelaySec > 0f)
+                {
+                    _reactionTimer = MathF.Max(_reactionTimer, _pendingSplitStepDelaySec);
+                    _pendingSplitStepDelaySec = 0f;
+                }
+            }
+            else if (_wasAirborne)
             {
                 _wasAirborne = false;
                 TakeoffMomentum01 = 0f;
@@ -615,6 +694,23 @@ public partial class PlayerAgent : Node3D
                     SetPoseAction(PlayerPoseAction.JumpLoad, MathF.Min(Profile.JumpLoadLeadSec, cooldown * 0.85f));
             }
         }
+
+        // Compute character-local horizontal acceleration for physically-driven lean/banking
+        Vector3 curHoriz = new Vector3(vel.X, 0f, vel.Z);
+        if (dt > 1e-4f)
+        {
+            Vector3 worldAccel = (curHoriz - _prevHorizVel) / dt;
+            float fwdX = MathF.Sin(_facingYawRad);
+            float fwdZ = MathF.Cos(_facingYawRad);
+            float leftX = MathF.Cos(_facingYawRad);
+            float leftZ = -MathF.Sin(_facingYawRad);
+            float localFwd = worldAccel.X * fwdX + worldAccel.Z * fwdZ;
+            float localLeft = worldAccel.X * leftX + worldAccel.Z * leftZ;
+            float alpha = MathF.Min(1f, dt * 10f);
+            _smoothedLocalFwdAccel = Mathf.Lerp(_smoothedLocalFwdAccel, localFwd, alpha);
+            _smoothedLocalLeftAccel = Mathf.Lerp(_smoothedLocalLeftAccel, localLeft, alpha);
+        }
+        _prevHorizVel = curHoriz;
 
         GlobalPosition = nextPos;
         Velocity = vel;
@@ -632,13 +728,25 @@ public partial class PlayerAgent : Node3D
         return list;
     }
 
+    private static float MoveTowardAngle(float currentRad, float targetRad, float maxDeltaRad)
+    {
+        float diff = LocomotionSolver.WrapAngle(targetRad - currentRad);
+        if (MathF.Abs(diff) <= maxDeltaRad)
+            return targetRad;
+        return LocomotionSolver.WrapAngle(currentRad + MathF.Sign(diff) * maxDeltaRad);
+    }
+
     private void UpdateRigPose(float dt)
     {
         if (_rig == null) return;
 
         float horizSpeed = MathF.Sqrt(Velocity.X * Velocity.X + Velocity.Z * Velocity.Z);
         _actionTimer += dt;
-        _moveCyclePhase += dt * RigConfig.RunStrideFreqRad * System.Math.Clamp(horizSpeed / RigConfig.MinMaxRunSpeedRef, 0.2f, 1.35f);
+        _moveCyclePhase += RigPoseSolver.ComputeStridePhaseDelta(horizSpeed, dt, RigConfig, _statScaling);
+
+        bool wasMovingPose = PoseAction is PlayerPoseAction.Run or PlayerPoseAction.Walk
+            or PlayerPoseAction.Backpedal or PlayerPoseAction.SideShuffleLeft or PlayerPoseAction.SideShuffleRight;
+        float moveSpeedThreshold = wasMovingPose ? _statScaling.MovePoseExitSpeedMps : _statScaling.MovePoseEnterSpeedMps;
 
         // State machine transitions driven by live physical motion + Pro Footwork gait
         if (_recoveryTimer > 0f)
@@ -660,6 +768,11 @@ public partial class PlayerAgent : Node3D
         {
             // Hold follow-through briefly after contact
         }
+        else if (_isSplitStepping)
+        {
+            if (PoseAction != PlayerPoseAction.SplitStep)
+                SetPoseAction(PlayerPoseAction.SplitStep, 0f);
+        }
         else if (!IsGrounded)
         {
             if (PoseAction != PlayerPoseAction.SpikeWindup && PoseAction != PlayerPoseAction.Airborne)
@@ -669,10 +782,11 @@ public partial class PlayerAgent : Node3D
         {
             // Hold active ground skill pose
         }
-        else if (horizSpeed > 0.40f)
+        else if (horizSpeed > moveSpeedThreshold)
         {
             var movePose = _lastFootwork.Gait switch
             {
+                MovementGait.Walk => PlayerPoseAction.Walk,
                 MovementGait.Backpedal => PlayerPoseAction.Backpedal,
                 MovementGait.SideShuffleLeft => PlayerPoseAction.SideShuffleLeft,
                 MovementGait.SideShuffleRight => PlayerPoseAction.SideShuffleRight,
@@ -683,20 +797,24 @@ public partial class PlayerAgent : Node3D
         }
         else
         {
-            if (PoseAction != PlayerPoseAction.Idle)
-                SetPoseAction(PlayerPoseAction.Idle, 0f);
+            var idlePose = _idleStance == AgentIdleStance.Ready
+                ? PlayerPoseAction.Idle
+                : PlayerPoseAction.RelaxedIdle;
+            if (PoseAction != idlePose)
+                SetPoseAction(idlePose, 0f);
         }
 
-        // Smooth pro facing yaw: watch ball/court via LocomotionSolver (never turn back during normal transitions!)
+        // Smooth pro facing yaw driven by Agility-scaled TurnRateRadPerSec
         float targetYaw = DefaultNetFacingYaw();
         if (PoseAction == PlayerPoseAction.DiveReach || PoseAction == PlayerPoseAction.PassPlatform)
             targetYaw = _facingYawRad;
-        else if (PoseAction is PlayerPoseAction.Idle or PlayerPoseAction.Run or PlayerPoseAction.Backpedal
+        else if (PoseAction is PlayerPoseAction.Idle or PlayerPoseAction.RelaxedIdle or PlayerPoseAction.SplitStep
+            or PlayerPoseAction.Run or PlayerPoseAction.Walk or PlayerPoseAction.Backpedal
             or PlayerPoseAction.SideShuffleLeft or PlayerPoseAction.SideShuffleRight or PlayerPoseAction.JumpLoad)
             targetYaw = _lastFootwork.TargetFacingYawRad;
 
         if (dt > 0f)
-            _facingYawRad = Mathf.LerpAngle(_facingYawRad, targetYaw, MathF.Min(1f, dt * 14f));
+            _facingYawRad = MoveTowardAngle(_facingYawRad, targetYaw, Profile.TurnRateRadPerSec * dt);
         else
             _facingYawRad = targetYaw;
 
@@ -720,7 +838,12 @@ public partial class PlayerAgent : Node3D
             SwingFollowDurationSec: Profile.SwingFollowDurationSec,
             DiveExtendDurationSec: Profile.DiveExtendDurationSec,
             HeadLookYawRad: _lastFootwork.HeadLookYawRad,
-            HeadLookPitchRad: _lastFootwork.HeadLookPitchRad
+            HeadLookPitchRad: _lastFootwork.HeadLookPitchRad,
+            LocalForwardAccel: _smoothedLocalFwdAccel,
+            LocalLeftAccel: _smoothedLocalLeftAccel,
+            IdlePhaseOffsetRad: _idlePhaseOffsetRad,
+            TotalTimeSec: _totalTimeSec,
+            Scaling: _statScaling
         );
         var pose = RigPoseSolver.Solve(poseInput, RigConfig);
         _rig.ApplyPose(pose, PoseAction, Profile.BlockPressTiltDeg, dt);

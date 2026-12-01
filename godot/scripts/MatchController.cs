@@ -55,6 +55,8 @@ public partial class MatchController : Node3D
     private TeamComp _teamAComp = TeamComp.Balanced;
     private CourtSide _activeSide = CourtSide.TeamB;
     private RallyPhase _phase = RallyPhase.Ready;
+    private int _splitStepSequence;
+    private float _pointOverElapsedSec;
 
     private int _activePlayerIdx = -1;
     private int _secondaryReceiverIdx = -1;
@@ -342,6 +344,7 @@ public partial class MatchController : Node3D
         if (serveDecision.IsJumpServe)
             serverAgent.TriggerJump(asBlock: false);
         serverAgent.TriggerSpikeSwing();
+        TriggerDefendersSplitStep(recvSide);
 
         Color serveTrail = shot.FlightMode == BallFlightMode.Topspin
             ? new Color(1.0f, 0.55f, 0.18f)
@@ -364,6 +367,7 @@ public partial class MatchController : Node3D
         float effG = _spec.Gravity + shot.ExtraDownwardAccel;
         float aimErr = _debugVisuals.DrawShotComparison(from, shot, targetY: _spec.BallRadius, effectiveGravity: effG);
         BeginLiveReceiveTracking(drawSimpleArc: false);
+        UpdateAgentIdleStances();
 
         string targetNote = serveTarget.Kind != ServeTargetKind.Balanced ? $" [{serveTarget.Kind.ToString().ToUpper()}]" : "";
         _statusLine = $"{servingTeam.Name}: {serverAgent.Def.Name} SERVES [{shot.FlightMode}]{targetNote} ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
@@ -376,10 +380,14 @@ public partial class MatchController : Node3D
         if (_touchCooldown > 0f)
             _touchCooldown -= dt;
 
+        UpdateAgentIdleStances();
+
         if (_phase == RallyPhase.PointOver)
         {
+            _pointOverElapsedSec += dt;
             _autoNextTimer -= dt;
-            if (_autoNextTimer <= 0f)
+            bool allArrived = _pointOverElapsedSec >= 0.60f && AllAgentsAtWalkTargets();
+            if (allArrived || _autoNextTimer <= 0f)
                 StartServe();
             return;
         }
@@ -415,6 +423,94 @@ public partial class MatchController : Node3D
             case RallyPhase.Setting: CheckSetContact(ballPos, ballVel); break;
             case RallyPhase.Attacking: CheckAttackAndBlockTiming(ballPos, ballVel); break;
         }
+    }
+
+    private void TriggerDefendersSplitStep(CourtSide defendingSide)
+    {
+        _splitStepSequence++;
+        var (_, defenders) = GetSide(defendingSide);
+        for (int i = 0; i < defenders.Count; i++)
+        {
+            int seed = _splitStepSequence * 31 + (int)defendingSide * 7 + defenders[i].RosterIndex;
+            defenders[i].TriggerSplitStep(seed);
+        }
+    }
+
+    private void UpdateAgentIdleStances()
+    {
+        if (_phase == RallyPhase.PointOver)
+        {
+            foreach (var a in _agentsA) a.SetIdleStance(AgentIdleStance.BetweenRally);
+            foreach (var b in _agentsB) b.SetIdleStance(AgentIdleStance.BetweenRally);
+            return;
+        }
+
+        if (_phase == RallyPhase.Ready || _phase == RallyPhase.MatchOver)
+        {
+            foreach (var a in _agentsA) a.SetIdleStance(AgentIdleStance.Relaxed);
+            foreach (var b in _agentsB) b.SetIdleStance(AgentIdleStance.Relaxed);
+            return;
+        }
+
+        var (_, activeAgents) = GetSide(_activeSide);
+        var (_, otherAgents) = GetSide(Opposite(_activeSide));
+
+        if (_phase == RallyPhase.IncomingBall)
+        {
+            for (int i = 0; i < activeAgents.Count; i++)
+                activeAgents[i].SetIdleStance(AgentIdleStance.Ready);
+            for (int i = 0; i < otherAgents.Count; i++)
+                otherAgents[i].SetIdleStance(AgentIdleStance.Relaxed);
+        }
+        else if (_phase == RallyPhase.Setting)
+        {
+            for (int i = 0; i < otherAgents.Count; i++)
+                otherAgents[i].SetIdleStance(AgentIdleStance.Ready);
+            for (int i = 0; i < activeAgents.Count; i++)
+            {
+                bool involved = i == _activePlayerIdx || i == _decoyPlayerIdx || activeAgents[i].IsFrontRow;
+                activeAgents[i].SetIdleStance(involved ? AgentIdleStance.Ready : AgentIdleStance.Relaxed);
+            }
+        }
+        else if (_phase == RallyPhase.Attacking)
+        {
+            for (int i = 0; i < otherAgents.Count; i++)
+                otherAgents[i].SetIdleStance(AgentIdleStance.Ready);
+            for (int i = 0; i < activeAgents.Count; i++)
+                activeAgents[i].SetIdleStance(i == _attackerIdx ? AgentIdleStance.Ready : AgentIdleStance.Relaxed);
+        }
+    }
+
+    private void BeginBetweenRallyWalkBack()
+    {
+        _pointOverElapsedSec = 0f;
+        var servingSide = _match.ServingSide;
+        int serverIdx = _match.CurrentServerIndex(servingSide);
+        var serveSpot = Formations.ServeSpot(servingSide, _spec);
+
+        AssignWalkTargets(_teamA, _agentsA, servingSide == CourtSide.TeamA ? serverIdx : -1, serveSpot);
+        AssignWalkTargets(_teamB, _agentsB, servingSide == CourtSide.TeamB ? serverIdx : -1, serveSpot);
+    }
+
+    private void AssignWalkTargets(TeamDef team, List<PlayerAgent> agents, int serverIdx, Vec3 serveSpot)
+    {
+        int rot = _match.RotationOf(team.Side);
+        var basePos = Formations.GetBasePositions(team, _spec, rot);
+        for (int i = 0; i < agents.Count; i++)
+        {
+            var dest = i == serverIdx ? serveSpot : basePos[i];
+            agents[i].SetWalkTarget(dest.ToGodot());
+        }
+    }
+
+    private bool AllAgentsAtWalkTargets()
+    {
+        float tol = _statScaling.BetweenRallyArriveDistMeters;
+        for (int i = 0; i < _agentsA.Count; i++)
+            if (!_agentsA[i].IsAtMoveTarget(tol)) return false;
+        for (int i = 0; i < _agentsB.Count; i++)
+            if (!_agentsB[i].IsAtMoveTarget(tol)) return false;
+        return true;
     }
 
     private void UpdateMinusTempoPreJump()
@@ -917,6 +1013,7 @@ public partial class MatchController : Node3D
             {
                 _attackerSwingCommitted = true;
                 attacker.TriggerSpikeSwing();
+                TriggerDefendersSplitStep(Opposite(_activeSide));
             }
 
             if (swingEval.IsMidAirWhiff)
@@ -1217,10 +1314,11 @@ public partial class MatchController : Node3D
         }
 
         _phase = RallyPhase.PointOver;
-        _autoNextTimer = 1.8f;
+        _autoNextTimer = _statScaling.BetweenRallyTimeoutSec;
+        BeginBetweenRallyWalkBack();
 
         _statusLine = $"POINT {pointWinner}! [{recognized.Callout}] ({reason})";
-        _detailLine = "Next serve in 1.8s... (or press [Space])";
+        _detailLine = "Players walking to positions... (or press [Space])";
         UpdateHud();
     }
 

@@ -93,6 +93,8 @@ public readonly record struct PlayerStats(
         // Movement: Agility primary, Endurance supports sustained top pace
         float maxRunSpeed = (cfg.RunSpeedBase + cfg.RunSpeedAgiSpan * agiN + cfg.RunSpeedEndSpan * endN) * fatigueScale * moraleScale;
         float acceleration = (cfg.AccelBase + cfg.AccelAgiSpan * agiN) * fatigueScale;
+        float deceleration = (cfg.DecelBase + cfg.DecelAgiSpan * agiN) * fatigueScale;
+        float turnRateRadPerSec = (cfg.TurnRateBaseRadPerSec + cfg.TurnRateAgiSpanRadPerSec * agiN) * fatigueScale;
 
         // Jump: Strength (gated by Flexibility load depth) + Agility springiness
         float jumpPower = (cfg.JumpStrengthWeight * strN * depth) + (cfg.JumpAgilityWeight * agiN);
@@ -210,7 +212,9 @@ public readonly record struct PlayerStats(
             ApproachSpikeBonusRatio: approachSpikeBonusRatio,
             WideArcApproachWidthRatio: wideArcApproachWidthRatio,
             SoftReceiveRecoverySec: softReceiveRecoverySec,
-            HardReceiveRecoverySec: hardReceiveRecoverySec
+            HardReceiveRecoverySec: hardReceiveRecoverySec,
+            Deceleration: deceleration,
+            TurnRateRadPerSec: turnRateRadPerSec
         );
     }
 }
@@ -261,7 +265,9 @@ public readonly record struct PhysicalProfile(
     float ApproachSpikeBonusRatio = 0.16f,
     float WideArcApproachWidthRatio = 1.15f,
     float SoftReceiveRecoverySec = 0.18f,
-    float HardReceiveRecoverySec = 0.40f
+    float HardReceiveRecoverySec = 0.40f,
+    float Deceleration = 22.0f,
+    float TurnRateRadPerSec = 9.5f
 )
 {
     public float MaxReachHeight => StandingReach + JumpHeight;

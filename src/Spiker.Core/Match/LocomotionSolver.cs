@@ -1,4 +1,5 @@
 using System;
+using Spiker.Core.Animation;
 using Spiker.Core.Court;
 using Spiker.Core.Math;
 using Spiker.Core.Players;
@@ -14,7 +15,8 @@ public enum MovementGait
     ForwardRun = 1,
     SideShuffleLeft = 2,
     SideShuffleRight = 3,
-    Backpedal = 4
+    Backpedal = 4,
+    Walk = 5
 }
 
 /// <summary>
@@ -49,9 +51,13 @@ public static class LocomotionSolver
         bool isCurvedApproach,
         CourtSpec court,
         PhysicalProfile profile,
-        StatScalingConfig? scaling = null)
+        StatScalingConfig? scaling = null,
+        MovementGait previousGait = MovementGait.Idle,
+        RigConfig? rigConfig = null,
+        bool isWalking = false)
     {
         var cfg = scaling ?? StatScalingConfig.Default;
+        var rig = rigConfig ?? RigConfig.Default;
         float netYaw = side == CourtSide.TeamA ? 0f : MathF.PI;
 
         float bdx = ballPos.X - agentPos.X;
@@ -65,18 +71,23 @@ public static class LocomotionSolver
 
         bool movingAwayFromNet = mLen > 0.05f && (mz * (int)side > 0.35f);
         bool turnAndSprint = !isBlocking
+            && !isWalking
             && mLen > 0.05f
             && (isCurvedApproach || (distToTarget > court.HalfLength * cfg.TurnSprintDistanceThresholdRatio && movingAwayFromNet));
 
         float targetFacingYaw;
-        if (turnAndSprint)
+        if (isWalking && mLen > 0.05f)
+        {
+            targetFacingYaw = MathF.Atan2(mx, mz);
+        }
+        else if (turnAndSprint)
         {
             targetFacingYaw = MathF.Atan2(mx, mz);
         }
         else
         {
-            float maxDelta = isBlocking ? 0.20f : 0.65f;
-            float bodyTrackRatio = isBlocking ? 0.35f : 0.55f;
+            float maxDelta = isBlocking ? cfg.BlockBodyTrackMaxDeltaRad : cfg.BodyTrackMaxDeltaRad;
+            float bodyTrackRatio = isBlocking ? cfg.BlockBodyTrackRatio : cfg.BodyTrackRatio;
             float deltaBall = WrapAngle(ballYaw - netYaw);
             float clampedDelta = System.Math.Clamp(deltaBall * bodyTrackRatio, -maxDelta, maxDelta);
             targetFacingYaw = WrapAngle(netYaw + clampedDelta);
@@ -88,6 +99,11 @@ public static class LocomotionSolver
         {
             gait = MovementGait.Idle;
             speedMult = 1.0f;
+        }
+        else if (isWalking)
+        {
+            gait = MovementGait.Walk;
+            speedMult = cfg.WalkSpeedRatio;
         }
         else if (turnAndSprint)
         {
@@ -105,24 +121,38 @@ public static class LocomotionSolver
             float fwdDot = mx * fwdX + mz * fwdZ;
             float leftDot = mx * leftX + mz * leftZ;
 
-            if (fwdDot >= 0.45f)
+            float thresh = cfg.GaitForwardDotThreshold;
+            float hyst = cfg.GaitHysteresisMargin;
+            float fwdEnter = previousGait == MovementGait.ForwardRun
+                ? thresh - hyst
+                : (previousGait is MovementGait.SideShuffleLeft or MovementGait.SideShuffleRight ? thresh + hyst : thresh);
+            float backEnter = previousGait == MovementGait.Backpedal
+                ? -(thresh - hyst)
+                : (previousGait is MovementGait.SideShuffleLeft or MovementGait.SideShuffleRight ? -(thresh + hyst) : -thresh);
+
+            if (fwdDot >= fwdEnter)
             {
                 gait = MovementGait.ForwardRun;
                 speedMult = 1.0f;
             }
-            else if (fwdDot <= -0.45f)
+            else if (fwdDot <= backEnter)
             {
                 gait = MovementGait.Backpedal;
                 speedMult = profile.BackpedalSpeedRatio;
             }
             else
             {
-                gait = leftDot >= 0f ? MovementGait.SideShuffleLeft : MovementGait.SideShuffleRight;
+                if (previousGait == MovementGait.SideShuffleLeft && leftDot >= -hyst)
+                    gait = MovementGait.SideShuffleLeft;
+                else if (previousGait == MovementGait.SideShuffleRight && leftDot <= hyst)
+                    gait = MovementGait.SideShuffleRight;
+                else
+                    gait = leftDot >= 0f ? MovementGait.SideShuffleLeft : MovementGait.SideShuffleRight;
                 speedMult = profile.SideShuffleSpeedRatio;
             }
         }
 
-        float eyeY = agentPos.Y + 1.58f;
+        float eyeY = agentPos.Y + rig.HipsHeightMeters + rig.TorsoLengthMeters + rig.HeadRadiusMeters;
         float headYaw = System.Math.Clamp(WrapAngle(ballYaw - targetFacingYaw), -0.95f, 0.95f);
         float headPitch = System.Math.Clamp(-MathF.Atan2(ballPos.Y - eyeY, MathF.Max(0.25f, bHoriz)), -0.85f, 0.45f);
 
