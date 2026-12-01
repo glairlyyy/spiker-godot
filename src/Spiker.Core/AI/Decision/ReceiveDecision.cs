@@ -208,19 +208,58 @@ public static class ReceiveDecision
                 CalloutTag: "SEAM?"));
         }
 
+        var basePositions = Formations.GetBasePositions(snapshot.ActiveTeam, court, rotationStep);
+
+        // If the primary receiver crossed into another teammate's formation zone (e.g., WS1 taking a serve aimed at S1),
+        // have that displaced zone owner slide over to cover the primary receiver's vacated base zone.
+        int coverSwapIndex = -1;
+        if (basePositions.Length == agentCount)
+        {
+            int zoneOwnerIdx = coord.PrimaryIndex;
+            float bestZoneDistSq = float.MaxValue;
+            for (int i = 0; i < agentCount; i++)
+            {
+                float zdx = basePositions[i].X - primarySpot.X;
+                float zdz = basePositions[i].Z - primarySpot.Z;
+                float dSq = zdx * zdx + zdz * zdz;
+                if (dSq < bestZoneDistSq)
+                {
+                    bestZoneDistSq = dSq;
+                    zoneOwnerIdx = i;
+                }
+            }
+
+            bool ownerAvailable = zoneOwnerIdx != coord.PrimaryIndex
+                && (!coord.IsSeamContested || zoneOwnerIdx != coord.SecondaryIndex)
+                && recoveries[zoneOwnerIdx] <= 0f
+                && snapshot.ActiveAgents[zoneOwnerIdx].IsGrounded;
+
+            if (ownerAvailable)
+            {
+                coverSwapIndex = zoneOwnerIdx;
+                intents.Add(new AgentIntent(
+                    PlayerIndex: coverSwapIndex,
+                    Side: snapshot.ActiveSide,
+                    Kind: AgentIntentKind.MoveTo,
+                    TargetSpot: basePositions[coord.PrimaryIndex] with { Y = 0f },
+                    ApplyReactionDelay: primaryChanged));
+            }
+        }
+
         // Release previously assigned secondary (or superseded primary) back to base formation
         bool releasePrevSecondary = previousSecondaryIndex >= 0
             && previousSecondaryIndex < agentCount
             && previousSecondaryIndex != coord.PrimaryIndex
-            && previousSecondaryIndex != coord.SecondaryIndex;
+            && previousSecondaryIndex != coord.SecondaryIndex
+            && previousSecondaryIndex != coverSwapIndex;
         bool releasePrevPrimary = previousPrimaryIndex >= 0
             && previousPrimaryIndex < agentCount
             && previousPrimaryIndex != coord.PrimaryIndex
-            && previousPrimaryIndex != coord.SecondaryIndex;
+            && previousPrimaryIndex != coord.SecondaryIndex
+            && previousPrimaryIndex != coverSwapIndex;
 
         if (releasePrevSecondary || releasePrevPrimary)
         {
-            var basePositions = Formations.GetBasePositions(snapshot.ActiveTeam, court, rotationStep);
             if (releasePrevSecondary)
             {
                 intents.Add(new AgentIntent(
@@ -247,7 +286,7 @@ public static class ReceiveDecision
         trace.Add(
             AiLayer.L1_Foundation,
             "Intents",
-            $"Emitted {intents.Count} receive intent(s) (ReleasedSecondary={releasePrevSecondary})");
+            $"Emitted {intents.Count} receive intent(s) (ReleasedSecondary={releasePrevSecondary}, CoverSwap={coverSwapIndex})");
 
         return new ReceiveDecisionOutput(
             PrimaryIndex: coord.PrimaryIndex,

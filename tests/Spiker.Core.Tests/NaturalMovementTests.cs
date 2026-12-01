@@ -152,4 +152,81 @@ public sealed class NaturalMovementTests
         Assert.True(root.TryGetProperty("StrideLengthLegRatio", out _));
         Assert.Equal(StatScalingConfig.Default, loaded);
     }
+
+    [Fact]
+    public void ReceiveDecision_DisplacedZoneOwnerCoversVacatedPrimaryBaseZone()
+    {
+        var court = CourtSpec.Default4v4;
+        var stats = new PlayerStats(75f, 80f, 78f, 78f, 82f);
+        var teamA = new TeamDef("TeamA", CourtSide.TeamA, new[]
+        {
+            new PlayerDef("a_s", "S1", Role.Setter, stats, PlayerHabits.High),
+            new PlayerDef("a_m", "MB1", Role.MiddleBlocker, stats, PlayerHabits.High),
+            new PlayerDef("a_w1", "WS1", Role.WingSpiker, stats, PlayerHabits.High),
+            new PlayerDef("a_w2", "WS2", Role.WingSpiker, stats, PlayerHabits.High)
+        });
+        var teamB = new TeamDef("TeamB", CourtSide.TeamB, new[]
+        {
+            new PlayerDef("b_s", "S2", Role.Setter, stats, PlayerHabits.High),
+            new PlayerDef("b_m", "MB2", Role.MiddleBlocker, stats, PlayerHabits.High),
+            new PlayerDef("b_w1", "WS3", Role.WingSpiker, stats, PlayerHabits.High),
+            new PlayerDef("b_w2", "WS4", Role.WingSpiker, stats, PlayerHabits.High)
+        });
+        var baseA = Formations.GetBasePositions(teamA, court, rotationStep: 0);
+        var baseB = Formations.GetBasePositions(teamB, court, rotationStep: 0);
+
+        int setterIdx = 0;
+
+        // Aim serve inside Setter's zone (closer to S1 than WS1, 35% toward WS1) so WS1 claims it via SoleSetterReceivePenaltySec
+        var target = baseA[setterIdx] + (baseA[2] - baseA[setterIdx]) * 0.35f;
+        var ballPos = new Vec3(target.X, 2.8f, target.Z + 1.2f);
+        float tLand = (1.0f + MathF.Sqrt(1.0f + 2f * court.Gravity * (ballPos.Y - 0.94f))) / court.Gravity;
+        var ballVel = new Vec3(0f, -1.0f, (target.Z - ballPos.Z) / tLand);
+
+        var agentsA = new Spiker.Core.AI.AgentSnapshot[teamA.Roster.Count];
+        for (int i = 0; i < teamA.Roster.Count; i++)
+        {
+            var def = teamA.Roster[i];
+            agentsA[i] = new Spiker.Core.AI.AgentSnapshot(
+                i, def, def.Stats.ToPhysicalProfile(body: def.EffectiveBody),
+                baseA[i], Vec3.Zero, true, i < 2, false, false, 0f, 0f, 0f, true, false,
+                RigConfig.FromBodyProfile(def.EffectiveBody));
+        }
+
+        var agentsB = new Spiker.Core.AI.AgentSnapshot[teamB.Roster.Count];
+        for (int i = 0; i < teamB.Roster.Count; i++)
+        {
+            var def = teamB.Roster[i];
+            agentsB[i] = new Spiker.Core.AI.AgentSnapshot(
+                i, def, def.Stats.ToPhysicalProfile(body: def.EffectiveBody),
+                baseB[i], Vec3.Zero, true, i < 2, false, false, 0f, 0f, 0f, true, false,
+                RigConfig.FromBodyProfile(def.EffectiveBody));
+        }
+
+        var snapshot = new Spiker.Core.AI.CourtSnapshot(
+            ActiveSide: CourtSide.TeamA,
+            BallPosition: ballPos,
+            BallVelocity: ballVel,
+            ActiveTeam: teamA,
+            DefendingTeam: teamB,
+            ActiveAgents: agentsA,
+            DefendingAgents: agentsB,
+            ActiveOrders: TeamOrders.Default,
+            DefendingOrders: TeamOrders.Default,
+            LastTouchSide: CourtSide.TeamB,
+            IsServeFlight: true,
+            TouchCount: 0);
+
+        var output = Spiker.Core.AI.Decision.ReceiveDecision.DecideReceiveTracking(
+            snapshot, court, new Random(7), previousPrimaryIndex: -1, previousSecondaryIndex: -1, rotationStep: 0);
+
+        Assert.True(output.PrimaryIndex >= 0 && output.PrimaryIndex != setterIdx,
+            "A non-setter teammate should step in to receive the serve aimed at the sole setter.");
+
+        var setterCoverIntent = Assert.Single(output.Intents, i => i.PlayerIndex == setterIdx);
+        Assert.Equal(Spiker.Core.AI.AgentIntentKind.MoveTo, setterCoverIntent.Kind);
+        var expectedVacated = baseA[output.PrimaryIndex] with { Y = 0f };
+        Assert.Equal(expectedVacated.X, setterCoverIntent.TargetSpot.X, precision: 3);
+        Assert.Equal(expectedVacated.Z, setterCoverIntent.TargetSpot.Z, precision: 3);
+    }
 }
