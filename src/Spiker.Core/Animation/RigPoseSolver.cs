@@ -353,8 +353,8 @@ public static class RigPoseSolver
                 torsoX = 0.52f;
                 leftShoulderX = -1.12f;
                 rightShoulderX = -1.12f;
-                leftShoulderZ = -0.34f;
-                rightShoulderZ = 0.34f;
+                leftShoulderZ = -0.26f;
+                rightShoulderZ = 0.26f;
                 leftElbowX = -0.05f;
                 rightElbowX = -0.05f;
                 leftHipX = -0.48f;
@@ -372,8 +372,8 @@ public static class RigPoseSolver
                 rightShoulderX = -1.25f;
                 leftElbowX = -1.45f;
                 rightElbowX = -1.45f;
-                leftShoulderZ = 0.24f;
-                rightShoulderZ = -0.24f;
+                leftShoulderZ = -0.22f;
+                rightShoulderZ = 0.22f;
                 leftHipX = -0.24f;
                 rightHipX = -0.24f;
                 leftKneeX = 0.45f;

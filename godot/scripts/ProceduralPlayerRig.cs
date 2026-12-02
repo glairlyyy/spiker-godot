@@ -579,11 +579,12 @@ public partial class ProceduralPlayerRig : Node3D
         ApplyBoneEuler(skel, "Head", pose.HeadEulerRad, t);
 
         // VRM 1.0 arms rest in T-pose (+X left, -X right) while Core pose assumes arms hanging down (-Y):
-        // bring arms down by -PI/2 (left) / +PI/2 (right) around Z, then apply Core shoulder/elbow rotations.
+        // bring arms down by -(PI/2 - 0.14) / +(PI/2 - 0.14) around Z (natural ~8deg ribcage clearance), then apply Core rotations.
+        const float vrmDownOffsetZ = Mathf.Pi * 0.5f - 0.14f;
         ApplyBoneQuat(skel, "LeftShoulder",
-            Quaternion.FromEuler(pose.LeftShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, -Mathf.Pi * 0.5f)), t);
+            Quaternion.FromEuler(pose.LeftShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, -vrmDownOffsetZ)), t);
         ApplyBoneQuat(skel, "RightShoulder",
-            Quaternion.FromEuler(pose.RightShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, +Mathf.Pi * 0.5f)), t);
+            Quaternion.FromEuler(pose.RightShoulderEulerRad.ToGodot()) * Quaternion.FromEuler(new Vector3(0f, 0f, +vrmDownOffsetZ)), t);
         ApplyBoneQuat(skel, "LeftElbow", Quaternion.FromEuler(new Vector3(0f, +pose.LeftElbowEulerRad.X, 0f)), t);
         ApplyBoneQuat(skel, "RightElbow", Quaternion.FromEuler(new Vector3(0f, -pose.RightElbowEulerRad.X, 0f)), t);
 
