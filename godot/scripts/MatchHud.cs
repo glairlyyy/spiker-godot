@@ -21,11 +21,15 @@ public partial class MatchHud : CanvasLayer
     public event Action? ArcToggled;
     public event Action? AiSightToggled;
     public event Action? TraceToggled;
+    public event Action? HumanControlToggled;
     public event Action? RematchRequested;
 
     private Label _scoreboardLabel = null!;
     private PanelContainer _tracePanel = null!;
     private Label _traceLabel = null!;
+    private PanelContainer _tacticalBanner = null!;
+    private Label _tacticalLabel = null!;
+    private Button _humanBtn = null!;
     private Button _serveOrderBtn = null!;
     private Button _spikeOrderBtn = null!;
     private Button _blockOrderBtn = null!;
@@ -113,6 +117,10 @@ public partial class MatchHud : CanvasLayer
         _traceBtn.Pressed += () => TraceToggled?.Invoke();
         hbox.AddChild(_traceBtn);
 
+        _humanBtn = MakeVoiceBoxButton("Mode [P]: AI vs AI", accent: true);
+        _humanBtn.Pressed += () => HumanControlToggled?.Invoke();
+        hbox.AddChild(_humanBtn);
+
         _rematchBtn = MakeVoiceBoxButton("REMATCH", accent: true);
         _rematchBtn.Visible = false;
         _rematchBtn.Pressed += () => RematchRequested?.Invoke();
@@ -120,9 +128,64 @@ public partial class MatchHud : CanvasLayer
 
         barPanel.AddChild(hbox);
         AddChild(barPanel);
+
+        // Centered bottom-above-bar tactical call prompt (visible only during active Human Tactical Windows)
+        _tacticalBanner = new PanelContainer
+        {
+            AnchorLeft = 0.5f,
+            AnchorRight = 0.5f,
+            AnchorTop = 1f,
+            AnchorBottom = 1f,
+            OffsetLeft = -420,
+            OffsetRight = 420,
+            OffsetTop = -104,
+            OffsetBottom = -62,
+            Visible = false
+        };
+        var bannerStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.06f, 0.14f, 0.22f, 0.92f),
+            BorderColor = new Color(0.24f, 0.95f, 0.55f, 0.95f),
+            BorderWidthTop = 2,
+            BorderWidthBottom = 2,
+            BorderWidthLeft = 2,
+            BorderWidthRight = 2,
+            CornerRadiusTopLeft = 6,
+            CornerRadiusTopRight = 6,
+            CornerRadiusBottomLeft = 6,
+            CornerRadiusBottomRight = 6,
+            ContentMarginLeft = 14,
+            ContentMarginRight = 14,
+            ContentMarginTop = 6,
+            ContentMarginBottom = 6
+        };
+        _tacticalBanner.AddThemeStyleboxOverride("panel", bannerStyle);
+
+        _tacticalLabel = new Label
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Modulate = new Color(0.95f, 1.0f, 0.95f)
+        };
+        _tacticalLabel.AddThemeFontSizeOverride("font_size", 16);
+        _tacticalBanner.AddChild(_tacticalLabel);
+        AddChild(_tacticalBanner);
     }
 
     public void SetRematchVisible(bool visible) => _rematchBtn.Visible = visible;
+
+    public void SetHumanControlState(bool isHuman, string tacticalPrompt)
+    {
+        if (_humanBtn != null)
+            _humanBtn.Text = isHuman ? "Mode [P]: HUMAN (A)" : "Mode [P]: AI vs AI";
+        if (_tacticalBanner != null && _tacticalLabel != null)
+        {
+            bool show = isHuman && !string.IsNullOrWhiteSpace(tacticalPrompt);
+            _tacticalBanner.Visible = show;
+            if (show)
+                _tacticalLabel.Text = tacticalPrompt;
+        }
+    }
 
     public void Refresh(
         TeamDef teamA,

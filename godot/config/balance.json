@@ -168,5 +168,8 @@
   "AccelLeanMaxRad": 0.22,
   "IdleBreathFreqRad": 2.2,
   "IdleBreathAmp": 0.022,
-  "IdleSwayAmp": 0.025
+  "IdleSwayAmp": 0.025,
+
+  "TacticalSlowMoScale": 0.25,
+  "TacticalCallWindowRealSec": 1.35
 }

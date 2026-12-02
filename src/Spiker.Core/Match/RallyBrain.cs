@@ -282,7 +282,7 @@ public static class RallyBrain
 
         Vec3 aim;
         bool isShortTactical = targetDecision.HasValue && targetDecision.Value.Kind == ServeTargetKind.Short;
-        if (targetDecision.HasValue && targetDecision.Value.Kind != ServeTargetKind.Balanced)
+        if (targetDecision.HasValue && (targetDecision.Value.Kind != ServeTargetKind.Balanced || targetDecision.Value.Rationale == "HUMAN TARGET"))
         {
             aim = targetDecision.Value.AimPoint with { Y = court.BallRadius };
         }
@@ -519,7 +519,8 @@ public static class RallyBrain
         TeamOrders? orders = null,
         AerodynamicsConfig? aero = null,
         IReadOnlyList<Vec3>? blockerPositions = null,
-        float approachMomentum01 = 1.0f)
+        float approachMomentum01 = 1.0f,
+        Vec3? customAimSpot = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var aeroCfg = aero ?? AerodynamicsConfig.Default;
@@ -531,11 +532,13 @@ public static class RallyBrain
         float sameSideSign = MathF.Sign(contactPos.X == 0f ? 1f : contactPos.X);
         float crossSign = -sameSideSign;
 
-        SpikeAimOrder chosenAim = ord.SpikeAim == SpikeAimOrder.Auto
-            ? ChooseSmartSpikeAim(attacker, contactPos, blockerPositions, rng)
-            : ord.SpikeAim;
+        SpikeAimOrder chosenAim = customAimSpot.HasValue
+            ? SpikeAimOrder.Cross
+            : (ord.SpikeAim == SpikeAimOrder.Auto
+                ? ChooseSmartSpikeAim(attacker, contactPos, blockerPositions, rng)
+                : ord.SpikeAim);
 
-        if (chosenAim == SpikeAimOrder.Tip)
+        if (!customAimSpot.HasValue && chosenAim == SpikeAimOrder.Tip)
         {
             float tipX = contactPos.X * 0.65f;
             float tipZ = oppSign * (court.AttackLineDistance * 0.85f);
@@ -546,17 +549,28 @@ public static class RallyBrain
             return new ShotResult(tipVel, actualTip, tipAim);
         }
 
-        float aimX = chosenAim == SpikeAimOrder.Line
-            ? sameSideSign * usableHalfW * 0.92f
-            : crossSign * (float)(0.25 + rng.NextDouble() * 0.75) * usableHalfW;
-
         bool isBackRow = MathF.Abs(contactPos.Z) >= court.AttackLineDistance * 0.72f;
-        float minZ = isBackRow
-            ? court.HalfLength * 0.62f
-            : court.AttackLineDistance + court.HalfLength * 0.08f;
-        float maxZ = court.HalfLength * (1f - cfg.SpikeMarginDepthRatio);
-        float aimZ = oppSign * (minZ + (float)rng.NextDouble() * MathF.Max(0.5f, maxZ - minZ));
-        var aim = new Vec3(aimX, court.BallRadius, aimZ);
+        Vec3 aim;
+        if (customAimSpot.HasValue)
+        {
+            float clampedX = System.Math.Clamp(customAimSpot.Value.X, -usableHalfW, usableHalfW);
+            float maxZ = court.HalfLength * (1f - cfg.SpikeMarginDepthRatio);
+            float clampedDepth = System.Math.Clamp(customAimSpot.Value.Z * oppSign, court.BallRadius * 3f, maxZ);
+            aim = new Vec3(clampedX, court.BallRadius, oppSign * clampedDepth);
+        }
+        else
+        {
+            float aimX = chosenAim == SpikeAimOrder.Line
+                ? sameSideSign * usableHalfW * 0.92f
+                : crossSign * (float)(0.25 + rng.NextDouble() * 0.75) * usableHalfW;
+
+            float minZ = isBackRow
+                ? court.HalfLength * 0.62f
+                : court.AttackLineDistance + court.HalfLength * 0.08f;
+            float maxZ = court.HalfLength * (1f - cfg.SpikeMarginDepthRatio);
+            float aimZ = oppSign * (minZ + (float)rng.NextDouble() * MathF.Max(0.5f, maxZ - minZ));
+            aim = new Vec3(aimX, court.BallRadius, aimZ);
+        }
 
         float minNetClearY = court.NetHeight + court.BallRadius + cfg.SpikeNetClearanceMeters
             + (isBackRow ? cfg.BackRowSpikeExtraNetClearanceMeters : 0f);

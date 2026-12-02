@@ -39,29 +39,45 @@ public static class BlockDecision
         CourtSpec court,
         BlockTuning? blockTuning = null,
         PerceptionConfig? perceptionConfig = null,
-        StatScalingConfig? scaling = null)
+        StatScalingConfig? scaling = null,
+        HumanBlockOverride? humanOverride = null)
     {
         var bCfg = blockTuning ?? BlockTuning.Default;
         var pCfg = perceptionConfig ?? PerceptionConfig.Default;
         var sCfg = scaling ?? StatScalingConfig.Default;
         var trace = new DecisionTrace("BLOCK_COMMIT", snapshot.DefendingTeam.Side);
 
-        var approachingFront = new List<Vec3>(snapshot.ActiveAgents.Count);
-        for (int i = 0; i < snapshot.ActiveAgents.Count; i++)
+        var effectiveSnapshot = humanOverride.HasValue
+            ? snapshot with { DefendingOrders = snapshot.DefendingOrders with { MiddleBlock = humanOverride.Value.Order } }
+            : snapshot;
+
+        var approachingFront = new List<Vec3>(effectiveSnapshot.ActiveAgents.Count);
+        if (humanOverride.HasValue
+            && humanOverride.Value.Order == BlockOrder.Commit
+            && humanOverride.Value.CommitTargetAttackerIndex.HasValue
+            && humanOverride.Value.CommitTargetAttackerIndex.Value >= 0
+            && humanOverride.Value.CommitTargetAttackerIndex.Value < effectiveSnapshot.ActiveAgents.Count)
         {
-            var agent = snapshot.ActiveAgents[i];
-            if (!agent.IsFrontRow) continue;
-            if (i == attackerIndex || i == decoyIndex || agent.LiveDef.Role != Role.Setter)
-                approachingFront.Add(agent.Position);
+            approachingFront.Add(effectiveSnapshot.ActiveAgents[humanOverride.Value.CommitTargetAttackerIndex.Value].Position);
+        }
+        else
+        {
+            for (int i = 0; i < effectiveSnapshot.ActiveAgents.Count; i++)
+            {
+                var agent = effectiveSnapshot.ActiveAgents[i];
+                if (!agent.IsFrontRow) continue;
+                if (i == attackerIndex || i == decoyIndex || agent.LiveDef.Role != Role.Setter)
+                    approachingFront.Add(agent.Position);
+            }
         }
 
         trace.Add(
             AiLayer.L0_Perception,
             "ApproachCues",
-            $"Observed {approachingFront.Count} approaching front-row opponent(s) | MB Order={snapshot.DefendingOrders.MiddleBlock}");
+            $"Observed {approachingFront.Count} approaching front-row opponent(s) | MB Order={effectiveSnapshot.DefendingOrders.MiddleBlock}{(humanOverride.HasValue ? " (HUMAN)" : "")}");
 
         var sightPlan = PerceptionLayer.SampleBlockerSight(
-            snapshot: snapshot,
+            snapshot: effectiveSnapshot,
             approachingOppFrontPositions: approachingFront,
             ballReleasedBySetter: false,
             committedX: null,

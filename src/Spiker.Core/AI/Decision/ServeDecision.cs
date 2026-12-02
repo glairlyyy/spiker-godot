@@ -36,7 +36,8 @@ public static class ServeDecision
         Random rng,
         MatchTuning? matchTuning = null,
         ServeTargetTuning? serveTuning = null,
-        RigConfig? rigConfig = null)
+        RigConfig? rigConfig = null,
+        HumanServeOverride? humanOverride = null)
     {
         var mCfg = matchTuning ?? MatchTuning.Default;
         var sCfg = serveTuning ?? ServeTargetTuning.Default;
@@ -57,23 +58,34 @@ public static class ServeDecision
             "Formation",
             $"Scanned {receiverPositions.Length} receiver(s) on {snapshot.DefendingTeam.Side} (Order={snapshot.ActiveOrders.ServeTarget})");
 
-        var target = RallyBrain.ChooseServeTarget(
-            server: serverDef,
-            servingSide: snapshot.ActiveSide,
-            receivingTeam: snapshot.DefendingTeam,
-            receiverPositions: receiverPositions,
-            court: court,
-            rng: rng,
-            order: snapshot.ActiveOrders.ServeTarget,
-            serveTuning: sCfg);
-
-        bool isShortTactical = target.Kind == ServeTargetKind.Short;
-        bool isJumpServe = !isShortTactical && snapshot.ActiveOrders.Serve switch
+        ServeTargetDecision target;
+        if (humanOverride.HasValue)
         {
-            ServeOrder.Jump => true,
-            ServeOrder.Float => false,
-            _ => serverDef.Stats.Strength >= mCfg.JumpServeMinStrength
-        };
+            var clamped = HumanTacticalOverride.ClampToOpponentCourt(humanOverride.Value.TargetSpotXZ, snapshot.ActiveSide, court);
+            target = new ServeTargetDecision(ServeTargetKind.Balanced, clamped, -1, -1, "HUMAN TARGET");
+        }
+        else
+        {
+            target = RallyBrain.ChooseServeTarget(
+                server: serverDef,
+                servingSide: snapshot.ActiveSide,
+                receivingTeam: snapshot.DefendingTeam,
+                receiverPositions: receiverPositions,
+                court: court,
+                rng: rng,
+                order: snapshot.ActiveOrders.ServeTarget,
+                serveTuning: sCfg);
+        }
+
+        bool isShortTactical = !humanOverride.HasValue && target.Kind == ServeTargetKind.Short;
+        bool isJumpServe = humanOverride.HasValue && humanOverride.Value.ForceJumpServe.HasValue
+            ? humanOverride.Value.ForceJumpServe.Value
+            : (!isShortTactical && snapshot.ActiveOrders.Serve switch
+            {
+                ServeOrder.Jump => true,
+                ServeOrder.Float => false,
+                _ => serverDef.Stats.Strength >= mCfg.JumpServeMinStrength
+            });
 
         var defaultSpot = Formations.ServeSpot(snapshot.ActiveSide, court);
         bool hasValidServeSpot = MathF.Abs(serverAgent.Position.Z) >= court.HalfLength * 0.5f;
@@ -85,13 +97,16 @@ public static class ServeDecision
             : serverProf.StandingReach;
         var launchPos = new Vec3(launchX, launchY, launchZ);
 
+        var effectiveOrders = humanOverride.HasValue && humanOverride.Value.ForceJumpServe.HasValue
+            ? snapshot.ActiveOrders with { Serve = isJumpServe ? ServeOrder.Jump : ServeOrder.Float }
+            : snapshot.ActiveOrders;
         var shot = RallyBrain.ComputeServe(
             server: serverDef,
             servingSide: snapshot.ActiveSide,
             court: court,
             rng: rng,
             tuning: mCfg,
-            orders: snapshot.ActiveOrders,
+            orders: effectiveOrders,
             fromPos: launchPos,
             targetDecision: target,
             serveTuning: sCfg);
