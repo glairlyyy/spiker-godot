@@ -22,6 +22,7 @@ public partial class MatchHud : CanvasLayer
     public event Action? AiSightToggled;
     public event Action? TraceToggled;
     public event Action? HumanControlToggled;
+    public event Action? TacticalConfirmRequested;
     public event Action? RematchRequested;
 
     private Label _scoreboardLabel = null!;
@@ -117,10 +118,6 @@ public partial class MatchHud : CanvasLayer
         _traceBtn.Pressed += () => TraceToggled?.Invoke();
         hbox.AddChild(_traceBtn);
 
-        _humanBtn = MakeVoiceBoxButton("Mode [P]: AI vs AI", accent: true);
-        _humanBtn.Pressed += () => HumanControlToggled?.Invoke();
-        hbox.AddChild(_humanBtn);
-
         _rematchBtn = MakeVoiceBoxButton("REMATCH", accent: true);
         _rematchBtn.Visible = false;
         _rematchBtn.Pressed += () => RematchRequested?.Invoke();
@@ -129,6 +126,27 @@ public partial class MatchHud : CanvasLayer
         barPanel.AddChild(hbox);
         AddChild(barPanel);
 
+        // Prominent dedicated top-right HUMAN CONTROL toggle button
+        _humanBtn = new Button
+        {
+            Text = "HUMAN CONTROL [P]: OFF (AI vs AI)",
+            ToggleMode = true,
+            ButtonPressed = false,
+            AnchorLeft = 1f,
+            AnchorRight = 1f,
+            AnchorTop = 0f,
+            AnchorBottom = 0f,
+            OffsetLeft = -296,
+            OffsetRight = -16,
+            OffsetTop = 14,
+            OffsetBottom = 56,
+            FocusMode = Control.FocusModeEnum.None
+        };
+        _humanBtn.AddThemeFontSizeOverride("font_size", 15);
+        _humanBtn.Pressed += () => HumanControlToggled?.Invoke();
+        AddChild(_humanBtn);
+        ApplyHumanToggleStyle(false);
+
         // Centered bottom-above-bar tactical call prompt (visible only during active Human Tactical Windows)
         _tacticalBanner = new PanelContainer
         {
@@ -136,15 +154,15 @@ public partial class MatchHud : CanvasLayer
             AnchorRight = 0.5f,
             AnchorTop = 1f,
             AnchorBottom = 1f,
-            OffsetLeft = -420,
-            OffsetRight = 420,
-            OffsetTop = -104,
+            OffsetLeft = -460,
+            OffsetRight = 460,
+            OffsetTop = -108,
             OffsetBottom = -62,
             Visible = false
         };
         var bannerStyle = new StyleBoxFlat
         {
-            BgColor = new Color(0.06f, 0.14f, 0.22f, 0.92f),
+            BgColor = new Color(0.06f, 0.14f, 0.22f, 0.94f),
             BorderColor = new Color(0.24f, 0.95f, 0.55f, 0.95f),
             BorderWidthTop = 2,
             BorderWidthBottom = 2,
@@ -155,29 +173,63 @@ public partial class MatchHud : CanvasLayer
             CornerRadiusBottomLeft = 6,
             CornerRadiusBottomRight = 6,
             ContentMarginLeft = 14,
-            ContentMarginRight = 14,
+            ContentMarginRight = 10,
             ContentMarginTop = 6,
             ContentMarginBottom = 6
         };
         _tacticalBanner.AddThemeStyleboxOverride("panel", bannerStyle);
 
+        var bannerRow = new HBoxContainer();
+        bannerRow.AddThemeConstantOverride("separation", 12);
+
         _tacticalLabel = new Label
         {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Modulate = new Color(0.95f, 1.0f, 0.95f)
         };
-        _tacticalLabel.AddThemeFontSizeOverride("font_size", 16);
-        _tacticalBanner.AddChild(_tacticalLabel);
+        _tacticalLabel.AddThemeFontSizeOverride("font_size", 15);
+        bannerRow.AddChild(_tacticalLabel);
+
+        var goBtn = MakeVoiceBoxButton("GO! [Space]", accent: true);
+        goBtn.Pressed += () => TacticalConfirmRequested?.Invoke();
+        bannerRow.AddChild(goBtn);
+
+        _tacticalBanner.AddChild(bannerRow);
         AddChild(_tacticalBanner);
+    }
+
+    private void ApplyHumanToggleStyle(bool isHuman)
+    {
+        if (_humanBtn == null) return;
+        var style = new StyleBoxFlat
+        {
+            BgColor = isHuman ? new Color(0.10f, 0.48f, 0.28f, 0.95f) : new Color(0.14f, 0.17f, 0.23f, 0.92f),
+            BorderColor = isHuman ? new Color(0.30f, 1.0f, 0.58f, 1.0f) : new Color(0.45f, 0.52f, 0.65f, 0.85f),
+            BorderWidthTop = 2,
+            BorderWidthBottom = 2,
+            BorderWidthLeft = 2,
+            BorderWidthRight = 2,
+            CornerRadiusTopLeft = 8,
+            CornerRadiusTopRight = 8,
+            CornerRadiusBottomLeft = 8,
+            CornerRadiusBottomRight = 8,
+            ContentMarginLeft = 12,
+            ContentMarginRight = 12
+        };
+        _humanBtn.AddThemeStyleboxOverride("normal", style);
+        _humanBtn.AddThemeStyleboxOverride("hover", style);
+        _humanBtn.AddThemeStyleboxOverride("pressed", style);
+        _humanBtn.SetPressedNoSignal(isHuman);
+        _humanBtn.Text = isHuman ? "● HUMAN CONTROL [P]: ON (Team A)" : "○ HUMAN CONTROL [P]: OFF (AI vs AI)";
     }
 
     public void SetRematchVisible(bool visible) => _rematchBtn.Visible = visible;
 
     public void SetHumanControlState(bool isHuman, string tacticalPrompt)
     {
-        if (_humanBtn != null)
-            _humanBtn.Text = isHuman ? "Mode [P]: HUMAN (A)" : "Mode [P]: AI vs AI";
+        ApplyHumanToggleStyle(isHuman);
         if (_tacticalBanner != null && _tacticalLabel != null)
         {
             bool show = isHuman && !string.IsNullOrWhiteSpace(tacticalPrompt);

@@ -167,6 +167,7 @@ public partial class MatchController : Node3D
         _hud.AiSightToggled += ToggleAiSight;
         _hud.TraceToggled += ToggleTracePanel;
         _hud.HumanControlToggled += ToggleHumanControl;
+        _hud.TacticalConfirmRequested += ConfirmHumanTacticalWindow;
         _hud.RematchRequested += () => LoadMatchup(_preset);
     }
 
@@ -1620,6 +1621,14 @@ public partial class MatchController : Node3D
         _hud?.SetHumanControlState(_humanControlEnabled, "");
     }
 
+    private void ConfirmHumanTacticalWindow()
+    {
+        if (_humanWindow == HumanTacticalWindow.ServeTarget)
+            StartServe();
+        else if (_humanWindow is HumanTacticalWindow.SetCall or HumanTacticalWindow.BlockCall)
+            CloseHumanTacticalWindow();
+    }
+
     private Vector3? RaycastCourtPlane(Vector2 screenPos)
     {
         var cam = GetViewport()?.GetCamera3D();
@@ -1630,6 +1639,47 @@ public partial class MatchController : Node3D
         float t = -origin.Y / dir.Y;
         if (t <= 0f) return null;
         return origin + dir * t;
+    }
+
+    /// <summary>
+    /// Picks a character directly from a 3D mouse ray by testing closest distance from the camera ray
+    /// to each agent's vertical body segment (feet to head) — works accurately from any camera angle.
+    /// </summary>
+    private int PickAgentByScreenClick(Vector2 screenPos, List<PlayerAgent> agents, bool frontRowOnly = false)
+    {
+        var cam = GetViewport()?.GetCamera3D();
+        if (cam == null) return -1;
+        Vector3 rayO = cam.ProjectRayOrigin(screenPos);
+        Vector3 rayD = cam.ProjectRayNormal(screenPos).Normalized();
+
+        int bestIdx = -1;
+        float bestDist = 0.65f; // generous 3D capsule radius around torso/head/legs
+
+        for (int i = 0; i < agents.Count; i++)
+        {
+            if (frontRowOnly && !agents[i].IsFrontRow)
+                continue;
+
+            Vector3 p = agents[i].GlobalPosition;
+            float h = agents[i].Def.EffectiveBody.HeightMeters;
+
+            // Sample 3 vertical anchor points along the player's body (feet/knees, torso, head)
+            for (int k = 0; k < 3; k++)
+            {
+                float y = p.Y + h * (0.20f + 0.35f * k);
+                Vector3 sample = new(p.X, y, p.Z);
+                Vector3 toSample = sample - rayO;
+                float proj = toSample.Dot(rayD);
+                if (proj <= 0f) continue;
+                float perpDist = (sample - (rayO + rayD * proj)).Length();
+                if (perpDist < bestDist)
+                {
+                    bestDist = perpDist;
+                    bestIdx = i;
+                }
+            }
+        }
+        return bestIdx;
     }
 
     private List<int> GetTeamASpikerOptions()
@@ -1645,72 +1695,63 @@ public partial class MatchController : Node3D
 
     private void HandleHumanCourtClick(Vector2 screenPos)
     {
-        var hit = RaycastCourtPlane(screenPos);
-        if (!hit.HasValue) return;
-        var pt = hit.Value;
-
-        if (_humanWindow == HumanTacticalWindow.ServeTarget)
+        if (_humanWindow == HumanTacticalWindow.SetCall)
         {
-            if (pt.Z > 0f)
+            // 1. Direct 3D click on any Team A character (spiker = set to them, setter = Setter Dump!)
+            int clickedA = PickAgentByScreenClick(screenPos, _agentsA);
+            if (clickedA >= 0)
             {
-                var clamped = HumanTacticalOverride.ClampToOpponentCourt(pt.ToCore(), CourtSide.TeamA, _spec);
-                bool? jumpPref = _humanServeOverride?.ForceJumpServe;
-                _humanServeOverride = new HumanServeOverride(clamped, jumpPref);
-                _debugVisuals.SetHumanTargetMarker(clamped.ToGodot(), new Color(0.24f, 1.0f, 0.52f, 0.95f));
+                var cur = _humanOffenseOverride ?? new HumanOffenseOverride();
+                if (clickedA == _setterIdx)
+                {
+                    _humanOffenseOverride = cur with { PreferredAttackerIndex = null, ForceSetterDump = true };
+                    _agentsA[clickedA].SetCalloutTag("★ DUMP!", 1.2f);
+                }
+                else
+                {
+                    _humanOffenseOverride = cur with { PreferredAttackerIndex = clickedA, ForceSetterDump = false };
+                    _agentsA[clickedA].SetCalloutTag("★ SET ME!", 1.2f);
+                }
                 UpdateHud();
+                return;
             }
-        }
-        else if (_humanWindow == HumanTacticalWindow.SetCall)
-        {
-            if (pt.Z > 0f)
+
+            // 2. Otherwise click on Team B's court floor to set exact spike landing spot
+            var hit = RaycastCourtPlane(screenPos);
+            if (hit.HasValue && hit.Value.Z > 0f)
             {
-                var clamped = HumanTacticalOverride.ClampToOpponentCourt(pt.ToCore(), CourtSide.TeamA, _spec);
+                var clamped = HumanTacticalOverride.ClampToOpponentCourt(hit.Value.ToCore(), CourtSide.TeamA, _spec);
                 var cur = _humanOffenseOverride ?? new HumanOffenseOverride();
                 _humanOffenseOverride = cur with { PreferredSpikeSpotXZ = clamped };
                 _debugVisuals.SetHumanTargetMarker(clamped.ToGodot(), new Color(1.0f, 0.85f, 0.22f, 0.95f));
                 UpdateHud();
             }
-            else
-            {
-                int bestIdx = -1;
-                float bestDist = 1.6f;
-                for (int i = 0; i < _agentsA.Count; i++)
-                {
-                    if (i == _setterIdx) continue;
-                    float d = HorizontalDist(_agentsA[i].GlobalPosition, pt);
-                    if (d < bestDist)
-                    {
-                        bestDist = d;
-                        bestIdx = i;
-                    }
-                }
-                if (bestIdx >= 0)
-                {
-                    var cur = _humanOffenseOverride ?? new HumanOffenseOverride();
-                    _humanOffenseOverride = cur with { PreferredAttackerIndex = bestIdx, ForceSetterDump = false };
-                    _agentsA[bestIdx].SetCalloutTag("SET ME!", 0.9f);
-                    UpdateHud();
-                }
-            }
+            return;
         }
-        else if (_humanWindow == HumanTacticalWindow.BlockCall && pt.Z > 0f)
+
+        if (_humanWindow == HumanTacticalWindow.BlockCall)
         {
-            int bestOpp = -1;
-            float bestDist = 2.0f;
-            for (int i = 0; i < _agentsB.Count; i++)
+            // Direct 3D click on any front-row Team B attacker to commit block onto them
+            int clickedOpp = PickAgentByScreenClick(screenPos, _agentsB, frontRowOnly: true);
+            if (clickedOpp >= 0)
             {
-                if (!_agentsB[i].IsFrontRow) continue;
-                float d = HorizontalDist(_agentsB[i].GlobalPosition, pt);
-                if (d < bestDist)
-                {
-                    bestDist = d;
-                    bestOpp = i;
-                }
-            }
-            if (bestOpp >= 0)
-            {
-                _humanBlockOverride = new HumanBlockOverride(BlockOrder.Commit, bestOpp);
+                _humanBlockOverride = new HumanBlockOverride(BlockOrder.Commit, clickedOpp);
+                _agentsB[clickedOpp].SetCalloutTag("★ TARGET!", 1.2f);
                 UpdatePreSetCommitSight();
+                UpdateHud();
+            }
+            return;
+        }
+
+        if (_humanWindow == HumanTacticalWindow.ServeTarget)
+        {
+            var hit = RaycastCourtPlane(screenPos);
+            if (hit.HasValue && hit.Value.Z > 0f)
+            {
+                var clamped = HumanTacticalOverride.ClampToOpponentCourt(hit.Value.ToCore(), CourtSide.TeamA, _spec);
+                bool? jumpPref = _humanServeOverride?.ForceJumpServe;
+                _humanServeOverride = new HumanServeOverride(clamped, jumpPref);
+                _debugVisuals.SetHumanTargetMarker(clamped.ToGodot(), new Color(0.24f, 1.0f, 0.52f, 0.95f));
                 UpdateHud();
             }
         }

@@ -195,8 +195,8 @@ public sealed record StatScalingConfig(
     float IdleSwayAmp = 0.025f,
 
     // Pillar A: Human Tactical Play-Caller Slow-Mo Windows
-    float TacticalSlowMoScale = 0.25f,
-    float TacticalCallWindowRealSec = 1.35f
+    float TacticalSlowMoScale = 0.03f,
+    float TacticalCallWindowRealSec = 20.0f
 )
 {
     private static readonly JsonSerializerOptions ReadOptions = new()

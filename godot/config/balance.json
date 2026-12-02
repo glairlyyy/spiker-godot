@@ -170,6 +170,6 @@
   "IdleBreathAmp": 0.022,
   "IdleSwayAmp": 0.025,
 
-  "TacticalSlowMoScale": 0.25,
-  "TacticalCallWindowRealSec": 1.35
+  "TacticalSlowMoScale": 0.03,
+  "TacticalCallWindowRealSec": 20.0
 }
