@@ -570,7 +570,10 @@ public partial class ProceduralPlayerRig : Node3D
         {
             float crouchDeltaY = (pose.HipsOffset.Y - _cfg.HipsHeightMeters) / MathF.Max(0.1f, _externalModelScale);
             Vector3 targetHips = _hipsRestPos + new Vector3(0f, crouchDeltaY, 0f);
-            _smoothedHipsPos = t >= 1f ? targetHips : _smoothedHipsPos.Lerp(targetHips, t);
+            if (t >= 1f || !_smoothedHipsPos.IsFinite())
+                _smoothedHipsPos = targetHips;
+            else
+                _smoothedHipsPos = _smoothedHipsPos.Lerp(targetHips, t);
             skel.SetBonePosePosition(hipsIdx, _smoothedHipsPos);
         }
 
@@ -602,9 +605,23 @@ public partial class ProceduralPlayerRig : Node3D
         if (!_boneMap.TryGetValue(key, out int idx))
             return;
         Quaternion target = (_boneRestRotations[idx] * delta).Normalized();
-        Quaternion next = (t >= 1f || !_smoothedBoneRots.TryGetValue(idx, out Quaternion prev))
-            ? target
-            : prev.Slerp(target, t);
+        if (!target.IsFinite() || target.LengthSquared() < 1e-6f)
+            target = _boneRestRotations[idx].Normalized();
+
+        Quaternion next;
+        if (t >= 1f || !_smoothedBoneRots.TryGetValue(idx, out Quaternion prev) || !prev.IsFinite() || prev.LengthSquared() < 1e-6f)
+        {
+            next = target;
+        }
+        else
+        {
+            prev = prev.Normalized();
+            float dot = MathF.Abs(prev.Dot(target));
+            next = dot >= 0.9999f ? target : prev.Slerp(target, Mathf.Clamp(t, 0f, 1f)).Normalized();
+            if (!next.IsFinite() || next.LengthSquared() < 1e-6f)
+                next = target;
+        }
+
         _smoothedBoneRots[idx] = next;
         skel.SetBonePoseRotation(idx, next);
     }
