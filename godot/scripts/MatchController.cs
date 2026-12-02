@@ -274,6 +274,7 @@ public partial class MatchController : Node3D
 
     private void ResetForServe()
     {
+        CloseHumanTacticalWindow();
         _phase = RallyPhase.Ready;
         _autoNextTimer = 0f;
         _touchCooldown = 0f;
@@ -417,7 +418,7 @@ public partial class MatchController : Node3D
         // Tick Clutch Slow-Mo tactical call window in real unscaled seconds
         if (_humanWindow is HumanTacticalWindow.SetCall or HumanTacticalWindow.BlockCall)
         {
-            float realDt = dt / MathF.Max(0.05f, (float)Engine.TimeScale);
+            float realDt = dt / MathF.Max(0.005f, (float)Engine.TimeScale);
             _humanWindowRealTimer -= realDt;
             if (_humanWindowRealTimer <= 0f)
                 CloseHumanTacticalWindow();
@@ -1383,6 +1384,11 @@ public partial class MatchController : Node3D
         foreach (var a in _agentsA.Concat(_agentsB))
             a.RefreshProfile();
 
+        CloseHumanTacticalWindow();
+        _humanOffenseOverride = null;
+        _humanBlockOverride = null;
+        _debugVisuals.SetHumanTargetMarker(null, Colors.White);
+
         if (_match.Winner.HasValue)
         {
             _phase = RallyPhase.MatchOver;
@@ -1392,11 +1398,6 @@ public partial class MatchController : Node3D
             UpdateHud();
             return;
         }
-
-        CloseHumanTacticalWindow();
-        _humanOffenseOverride = null;
-        _humanBlockOverride = null;
-        _debugVisuals.SetHumanTargetMarker(null, Colors.White);
 
         _phase = RallyPhase.PointOver;
         _autoNextTimer = _statScaling.BetweenRallyTimeoutSec;
@@ -1613,11 +1614,9 @@ public partial class MatchController : Node3D
 
     private void CloseHumanTacticalWindow()
     {
-        bool wasSlow = _humanWindow is HumanTacticalWindow.SetCall or HumanTacticalWindow.BlockCall;
         _humanWindow = HumanTacticalWindow.None;
         _humanWindowRealTimer = 0f;
-        if (wasSlow)
-            Engine.TimeScale = SpeedSteps[_speedIndex];
+        Engine.TimeScale = SpeedSteps[_speedIndex];
         _hud?.SetHumanControlState(_humanControlEnabled, "");
     }
 

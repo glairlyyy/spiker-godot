@@ -691,9 +691,13 @@ public partial class PlayerAgent : Node3D
                 _actionDelayTimer = MathF.Max(_actionDelayTimer, cooldown * _statScaling.LandingActionLockoutFraction);
                 _timeSinceLastLanding = 0f;
                 if (_recoveryTimer <= 0f)
-                    SetPoseAction(PlayerPoseAction.JumpLoad, MathF.Min(Profile.JumpLoadLeadSec, cooldown * 0.85f));
+                    SetPoseAction(PlayerPoseAction.SplitStep, MathF.Min(Profile.JumpLoadLeadSec, cooldown * 0.65f));
             }
         }
+
+        // Keep subtle breathing/weight-shift alive during tactical slow-mo so players never look frozen solid
+        if (Engine.TimeScale < 0.20f)
+            _totalTimeSec += dt / MathF.Max(0.005f, (float)Engine.TimeScale) * 0.35f;
 
         // Compute character-local horizontal acceleration for physically-driven lean/banking
         Vector3 curHoriz = new Vector3(vel.X, 0f, vel.Z);

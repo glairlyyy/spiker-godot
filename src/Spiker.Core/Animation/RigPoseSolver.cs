@@ -335,8 +335,8 @@ public static class RigPoseSolver
 
                 leftShoulderX = shoulderX;
                 rightShoulderX = shoulderX;
-                leftShoulderZ = 0.18f * spread;
-                rightShoulderZ = -0.18f * spread;
+                leftShoulderZ = -0.06f * spread;
+                rightShoulderZ = 0.06f * spread;
                 leftElbowX = -0.18f * (1f - spread);
                 rightElbowX = -0.18f * (1f - spread);
                 torsoX = 0.12f * spread;
@@ -472,8 +472,8 @@ public static class RigPoseSolver
                 rightKneeX = 0.72f;
                 leftShoulderX = -0.42f;
                 rightShoulderX = -0.42f;
-                leftShoulderZ = -0.16f;
-                rightShoulderZ = 0.16f;
+                leftShoulderZ = 0.04f;
+                rightShoulderZ = -0.04f;
                 leftElbowX = -0.45f;
                 rightElbowX = -0.45f;
                 break;
