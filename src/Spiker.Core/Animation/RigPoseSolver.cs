@@ -113,16 +113,16 @@ public static class RigPoseSolver
             {
                 float breath = MathF.Sin(input.TotalTimeSec * sCfg.IdleBreathFreqRad + input.IdlePhaseOffsetRad) * sCfg.IdleBreathAmp;
                 float sway = MathF.Sin(input.TotalTimeSec * sCfg.IdleBreathFreqRad * 0.5f + input.IdlePhaseOffsetRad) * sCfg.IdleSwayAmp;
-                hipsY = cfg.HipsHeightMeters - 0.12f + breath * 0.45f;
+                hipsY = cfg.HipsHeightMeters - 0.14f + breath * 0.45f;
                 hipsZ = sway * 0.4f;
-                torsoX = 0.42f - breath;
+                torsoX = 0.56f - breath;
                 torsoZ = sway;
-                leftHipX = -0.34f;
-                rightHipX = -0.34f;
-                leftKneeX = 0.58f;
-                rightKneeX = 0.58f;
-                leftShoulderX = -0.25f;
-                rightShoulderX = -0.25f;
+                leftHipX = -0.40f;
+                rightHipX = -0.40f;
+                leftKneeX = 0.64f;
+                rightKneeX = 0.64f;
+                leftShoulderX = -0.42f;
+                rightShoulderX = -0.42f;
                 leftShoulderZ = -0.06f;
                 rightShoulderZ = 0.06f;
                 leftElbowX = -0.16f;
@@ -155,7 +155,8 @@ public static class RigPoseSolver
             {
                 float speedFrac = System.Math.Clamp(input.HorizontalSpeed / cfg.MinMaxRunSpeedRef, 0f, 1.2f);
                 float s = MathF.Sin(input.MoveCyclePhase);
-                hipsY = cfg.HipsHeightMeters - 0.04f;
+                float stanceBob = -MathF.Abs(MathF.Cos(input.MoveCyclePhase)) * 0.05f * speedFrac;
+                hipsY = cfg.HipsHeightMeters - 0.07f + stanceBob;
                 leftHipX = -0.15f - s * 0.68f * speedFrac;
                 rightHipX = -0.15f + s * 0.68f * speedFrac;
                 leftKneeX = 0.25f + MathF.Max(0f, s) * 0.85f * speedFrac;
@@ -288,15 +289,15 @@ public static class RigPoseSolver
                 float sideSign = isRight ? -1f : 1f;
                 swingProgress = 1f;
 
-                torsoX = 0.26f * (1f - t);
-                torsoY = sideSign * (-0.25f * (1f - t));
+                torsoX = 0.22f + 0.16f * t;
+                torsoY = sideSign * (-0.30f * t);
 
-                float hitShoulderX = -1.15f + 0.75f * t;
-                float hitShoulderZ = -sideSign * 0.25f * t;
-                float hitElbowX = -0.45f;
+                float hitShoulderX = -0.95f + 1.35f * t;
+                float hitShoulderZ = -sideSign * 0.32f * t;
+                float hitElbowX = -0.35f;
 
-                float guideShoulderX = -0.75f + 0.30f * t;
-                float guideElbowX = -1.35f + 0.70f * t;
+                float guideShoulderX = -0.15f;
+                float guideElbowX = -1.25f;
 
                 if (isRight)
                 {
@@ -350,12 +351,12 @@ public static class RigPoseSolver
             {
                 hipsY = cfg.HipsHeightMeters - 0.17f;
                 torsoX = 0.52f;
-                leftShoulderX = -0.88f;
-                rightShoulderX = -0.88f;
-                leftShoulderZ = -0.16f;
-                rightShoulderZ = 0.16f;
-                leftElbowX = -0.10f;
-                rightElbowX = -0.10f;
+                leftShoulderX = -1.12f;
+                rightShoulderX = -1.12f;
+                leftShoulderZ = -0.34f;
+                rightShoulderZ = 0.34f;
+                leftElbowX = -0.05f;
+                rightElbowX = -0.05f;
                 leftHipX = -0.48f;
                 rightHipX = -0.48f;
                 leftKneeX = 0.82f;
@@ -367,12 +368,12 @@ public static class RigPoseSolver
             {
                 hipsY = cfg.HipsHeightMeters - 0.08f;
                 torsoX = 0.06f;
-                leftShoulderX = -2.35f;
-                rightShoulderX = -2.35f;
-                leftElbowX = -0.95f;
-                rightElbowX = -0.95f;
-                leftShoulderZ = -0.15f;
-                rightShoulderZ = 0.15f;
+                leftShoulderX = -1.25f;
+                rightShoulderX = -1.25f;
+                leftElbowX = -1.45f;
+                rightElbowX = -1.45f;
+                leftShoulderZ = 0.24f;
+                rightShoulderZ = -0.24f;
                 leftHipX = -0.24f;
                 rightHipX = -0.24f;
                 leftKneeX = 0.45f;
@@ -389,8 +390,10 @@ public static class RigPoseSolver
 
                 hipsY = cfg.HipsHeightMeters * (1f - 0.62f * ext);
                 hipsX = 1.18f * ext;
-                leftShoulderX = -1.55f * ext - 0.45f * (1f - ext);
-                rightShoulderX = -1.55f * ext - 0.45f * (1f - ext);
+                leftShoulderX = -2.83f * ext - 0.45f * (1f - ext);
+                rightShoulderX = -2.83f * ext - 0.45f * (1f - ext);
+                leftShoulderZ = -0.10f * ext;
+                rightShoulderZ = 0.10f * ext;
                 leftElbowX = -0.05f;
                 rightElbowX = -0.05f;
                 leftHipX = 0.35f * ext;
