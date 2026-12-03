@@ -83,6 +83,7 @@ public static class JumpController
             float horizDistMeters = MathF.Sqrt(dx * dx + dz * dz);
             float maxHorizTriggerMeters = court.HalfWidth * tempoProfile.JumpTriggerHorizRatio;
 
+            var attackerRig = attacker.RigConfig ?? rigConfig ?? RigConfig.FromBodyProfile(attacker.LiveDef.EffectiveBody, sCfg);
             var atkDecision = JumpTiming.EvaluateAttackerJump(
                 ballPos: snapshot.BallPosition,
                 ballVel: snapshot.BallVelocity,
@@ -91,7 +92,7 @@ public static class JumpController
                 attackerProfile: attacker.Profile,
                 sampledTimingErrorSec: attackerTimingErrorSec,
                 gravity: court.Gravity,
-                rigConfig: rigConfig,
+                rigConfig: attackerRig,
                 approachMomentum01: attacker.CurrentApproachMomentum01);
 
             if (atkDecision.ShouldJump)

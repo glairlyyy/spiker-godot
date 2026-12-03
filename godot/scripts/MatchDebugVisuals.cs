@@ -30,11 +30,27 @@ public partial class MatchDebugVisuals : Node3D
     private MeshInstance3D _funnelOpenLine = null!;
     private MeshInstance3D _funnelDiggerMarker = null!;
     private bool _hasFunnelOverlay;
+    private MeshInstance3D _humanTargetMarker = null!;
 
     public void Initialize(CourtSpec spec)
     {
         _spec = spec;
         BuildMeshes();
+    }
+
+    public void SetHumanTargetMarker(Vector3? worldSpot, Color color)
+    {
+        if (_humanTargetMarker == null)
+            return;
+        if (!worldSpot.HasValue)
+        {
+            _humanTargetMarker.Visible = false;
+            return;
+        }
+        _humanTargetMarker.Position = new Vector3(worldSpot.Value.X, 0.03f, worldSpot.Value.Z);
+        if (_humanTargetMarker.MaterialOverride is StandardMaterial3D mat)
+            mat.AlbedoColor = color;
+        _humanTargetMarker.Visible = true;
     }
 
     private void BuildMeshes()
@@ -176,6 +192,22 @@ public partial class MatchDebugVisuals : Node3D
             Visible = false
         };
         AddChild(_funnelDiggerMarker);
+
+        _humanTargetMarker = new MeshInstance3D
+        {
+            Name = "HumanTargetMarker",
+            Mesh = new TorusMesh { InnerRadius = 0.28f, OuterRadius = 0.42f },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.24f, 1.0f, 0.52f, 0.95f),
+                EmissionEnabled = true,
+                Emission = new Color(0.24f, 1.0f, 0.52f, 0.95f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            },
+            Visible = false
+        };
+        AddChild(_humanTargetMarker);
     }
 
     public bool ToggleArcs()

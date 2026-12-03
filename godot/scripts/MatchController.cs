@@ -53,8 +53,19 @@ public partial class MatchController : Node3D
 
     private MatchupPreset _preset = MatchupPreset.MedVsHigh;
     private TeamComp _teamAComp = TeamComp.Balanced;
+    private enum HumanTacticalWindow { None, ServeTarget, SetCall, BlockCall }
+
     private CourtSide _activeSide = CourtSide.TeamB;
     private RallyPhase _phase = RallyPhase.Ready;
+    private int _splitStepSequence;
+    private float _pointOverElapsedSec;
+
+    private bool _humanControlEnabled;
+    private HumanTacticalWindow _humanWindow = HumanTacticalWindow.None;
+    private float _humanWindowRealTimer;
+    private HumanServeOverride? _humanServeOverride;
+    private HumanOffenseOverride? _humanOffenseOverride;
+    private HumanBlockOverride? _humanBlockOverride;
 
     private int _activePlayerIdx = -1;
     private int _secondaryReceiverIdx = -1;
@@ -155,12 +166,30 @@ public partial class MatchController : Node3D
         _hud.ArcToggled += ToggleTrajectory;
         _hud.AiSightToggled += ToggleAiSight;
         _hud.TraceToggled += ToggleTracePanel;
+        _hud.HumanControlToggled += ToggleHumanControl;
+        _hud.TacticalConfirmRequested += ConfirmHumanTacticalWindow;
         _hud.RematchRequested += () => LoadMatchup(_preset);
     }
 
     public override void _UnhandledInput(InputEvent @event)
     {
+        if (@event is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left)
+        {
+            if (_humanControlEnabled && _humanWindow != HumanTacticalWindow.None)
+                HandleHumanCourtClick(mb.Position);
+            return;
+        }
+
         if (@event is not InputEventKey key || !key.Pressed || key.Echo)
+            return;
+
+        if (key.Keycode == Key.P)
+        {
+            ToggleHumanControl();
+            return;
+        }
+
+        if (_humanControlEnabled && _humanWindow != HumanTacticalWindow.None && HandleHumanWindowKey(key.Keycode))
             return;
 
         switch (key.Keycode)
@@ -184,6 +213,12 @@ public partial class MatchController : Node3D
             case Key.L: ToggleTracePanel(); break;
             case Key.S: CycleSpeed(); break;
             case Key.V: CycleCamera(); break;
+            case Key.F11:
+                var mode = DisplayServer.WindowGetMode();
+                DisplayServer.WindowSetMode(mode == DisplayServer.WindowMode.Fullscreen
+                    ? DisplayServer.WindowMode.Windowed
+                    : DisplayServer.WindowMode.Fullscreen);
+                break;
         }
     }
 
@@ -239,6 +274,7 @@ public partial class MatchController : Node3D
 
     private void ResetForServe()
     {
+        CloseHumanTacticalWindow();
         _phase = RallyPhase.Ready;
         _autoNextTimer = 0f;
         _touchCooldown = 0f;
@@ -324,7 +360,14 @@ public partial class MatchController : Node3D
         serverAgent.OnHitBall();
 
         _ai.ClearTraces();
-        var serveDecision = _ai.DecideServe(BuildCourtSnapshot(servingSide), serverIdx, _rng);
+        HumanServeOverride? serveOv = (_humanControlEnabled && servingSide == CourtSide.TeamA) ? _humanServeOverride : null;
+        _humanServeOverride = null;
+        _humanOffenseOverride = null;
+        _humanBlockOverride = null;
+        CloseHumanTacticalWindow();
+        _debugVisuals.SetHumanTargetMarker(null, Colors.White);
+
+        var serveDecision = _ai.DecideServe(BuildCourtSnapshot(servingSide), serverIdx, _rng, serveOv);
         var serveTarget = serveDecision.Target;
         var shot = serveDecision.Shot;
         var from = serveDecision.LaunchPosition;
@@ -336,6 +379,7 @@ public partial class MatchController : Node3D
         if (serveDecision.IsJumpServe)
             serverAgent.TriggerJump(asBlock: false);
         serverAgent.TriggerSpikeSwing();
+        TriggerDefendersSplitStep(recvSide);
 
         Color serveTrail = shot.FlightMode == BallFlightMode.Topspin
             ? new Color(1.0f, 0.55f, 0.18f)
@@ -358,6 +402,7 @@ public partial class MatchController : Node3D
         float effG = _spec.Gravity + shot.ExtraDownwardAccel;
         float aimErr = _debugVisuals.DrawShotComparison(from, shot, targetY: _spec.BallRadius, effectiveGravity: effG);
         BeginLiveReceiveTracking(drawSimpleArc: false);
+        UpdateAgentIdleStances();
 
         string targetNote = serveTarget.Kind != ServeTargetKind.Balanced ? $" [{serveTarget.Kind.ToString().ToUpper()}]" : "";
         _statusLine = $"{servingTeam.Name}: {serverAgent.Def.Name} SERVES [{shot.FlightMode}]{targetNote} ({shot.ActualVelocity.Length():F1} m/s | Err {aimErr:F2}m)";
@@ -370,15 +415,47 @@ public partial class MatchController : Node3D
         if (_touchCooldown > 0f)
             _touchCooldown -= dt;
 
+        // Tick Clutch Slow-Mo tactical call window in real unscaled seconds
+        if (_humanWindow is HumanTacticalWindow.SetCall or HumanTacticalWindow.BlockCall)
+        {
+            float realDt = dt / MathF.Max(0.005f, (float)Engine.TimeScale);
+            _humanWindowRealTimer -= realDt;
+            if (_humanWindowRealTimer <= 0f)
+                CloseHumanTacticalWindow();
+            else
+                _hud.SetHumanControlState(_humanControlEnabled, BuildHumanTacticalPrompt());
+        }
+
+        UpdateAgentIdleStances();
+
         if (_phase == RallyPhase.PointOver)
         {
+            _pointOverElapsedSec += dt;
             _autoNextTimer -= dt;
-            if (_autoNextTimer <= 0f)
-                StartServe();
+            bool allArrived = _pointOverElapsedSec >= 0.60f && AllAgentsAtWalkTargets();
+            if (allArrived || _autoNextTimer <= 0f)
+            {
+                if (_humanControlEnabled && _match.ServingSide == CourtSide.TeamA)
+                {
+                    ResetForServe();
+                    OpenHumanTacticalWindow(HumanTacticalWindow.ServeTarget);
+                }
+                else
+                {
+                    StartServe();
+                }
+            }
             return;
         }
 
-        if (_phase == RallyPhase.Ready || _phase == RallyPhase.MatchOver || _deadBallNoPlay)
+        if (_phase == RallyPhase.Ready)
+        {
+            if (_humanControlEnabled && _match.ServingSide == CourtSide.TeamA && _humanWindow != HumanTacticalWindow.ServeTarget)
+                OpenHumanTacticalWindow(HumanTacticalWindow.ServeTarget);
+            return;
+        }
+
+        if (_phase == RallyPhase.MatchOver || _deadBallNoPlay)
             return;
 
         var ballPos = _ball.GlobalPosition;
@@ -409,6 +486,94 @@ public partial class MatchController : Node3D
             case RallyPhase.Setting: CheckSetContact(ballPos, ballVel); break;
             case RallyPhase.Attacking: CheckAttackAndBlockTiming(ballPos, ballVel); break;
         }
+    }
+
+    private void TriggerDefendersSplitStep(CourtSide defendingSide)
+    {
+        _splitStepSequence++;
+        var (_, defenders) = GetSide(defendingSide);
+        for (int i = 0; i < defenders.Count; i++)
+        {
+            int seed = _splitStepSequence * 31 + (int)defendingSide * 7 + defenders[i].RosterIndex;
+            defenders[i].TriggerSplitStep(seed);
+        }
+    }
+
+    private void UpdateAgentIdleStances()
+    {
+        if (_phase == RallyPhase.PointOver)
+        {
+            foreach (var a in _agentsA) a.SetIdleStance(AgentIdleStance.BetweenRally);
+            foreach (var b in _agentsB) b.SetIdleStance(AgentIdleStance.BetweenRally);
+            return;
+        }
+
+        if (_phase == RallyPhase.Ready || _phase == RallyPhase.MatchOver)
+        {
+            foreach (var a in _agentsA) a.SetIdleStance(AgentIdleStance.Relaxed);
+            foreach (var b in _agentsB) b.SetIdleStance(AgentIdleStance.Relaxed);
+            return;
+        }
+
+        var (_, activeAgents) = GetSide(_activeSide);
+        var (_, otherAgents) = GetSide(Opposite(_activeSide));
+
+        if (_phase == RallyPhase.IncomingBall)
+        {
+            for (int i = 0; i < activeAgents.Count; i++)
+                activeAgents[i].SetIdleStance(AgentIdleStance.Ready);
+            for (int i = 0; i < otherAgents.Count; i++)
+                otherAgents[i].SetIdleStance(AgentIdleStance.Relaxed);
+        }
+        else if (_phase == RallyPhase.Setting)
+        {
+            for (int i = 0; i < otherAgents.Count; i++)
+                otherAgents[i].SetIdleStance(AgentIdleStance.Ready);
+            for (int i = 0; i < activeAgents.Count; i++)
+            {
+                bool involved = i == _activePlayerIdx || i == _decoyPlayerIdx || activeAgents[i].IsFrontRow;
+                activeAgents[i].SetIdleStance(involved ? AgentIdleStance.Ready : AgentIdleStance.Relaxed);
+            }
+        }
+        else if (_phase == RallyPhase.Attacking)
+        {
+            for (int i = 0; i < otherAgents.Count; i++)
+                otherAgents[i].SetIdleStance(AgentIdleStance.Ready);
+            for (int i = 0; i < activeAgents.Count; i++)
+                activeAgents[i].SetIdleStance(i == _attackerIdx ? AgentIdleStance.Ready : AgentIdleStance.Relaxed);
+        }
+    }
+
+    private void BeginBetweenRallyWalkBack()
+    {
+        _pointOverElapsedSec = 0f;
+        var servingSide = _match.ServingSide;
+        int serverIdx = _match.CurrentServerIndex(servingSide);
+        var serveSpot = Formations.ServeSpot(servingSide, _spec);
+
+        AssignWalkTargets(_teamA, _agentsA, servingSide == CourtSide.TeamA ? serverIdx : -1, serveSpot);
+        AssignWalkTargets(_teamB, _agentsB, servingSide == CourtSide.TeamB ? serverIdx : -1, serveSpot);
+    }
+
+    private void AssignWalkTargets(TeamDef team, List<PlayerAgent> agents, int serverIdx, Vec3 serveSpot)
+    {
+        int rot = _match.RotationOf(team.Side);
+        var basePos = Formations.GetBasePositions(team, _spec, rot);
+        for (int i = 0; i < agents.Count; i++)
+        {
+            var dest = i == serverIdx ? serveSpot : basePos[i];
+            agents[i].SetWalkTarget(dest.ToGodot());
+        }
+    }
+
+    private bool AllAgentsAtWalkTargets()
+    {
+        float tol = _statScaling.BetweenRallyArriveDistMeters;
+        for (int i = 0; i < _agentsA.Count; i++)
+            if (!_agentsA[i].IsAtMoveTarget(tol)) return false;
+        for (int i = 0; i < _agentsB.Count; i++)
+            if (!_agentsB[i].IsAtMoveTarget(tol)) return false;
+        return true;
     }
 
     private void UpdateMinusTempoPreJump()
@@ -530,6 +695,7 @@ public partial class MatchController : Node3D
         // If a Seam ball is contested by two players, whichever physically gets within reach first makes contact
         int contactIdx = -1;
         float contactDist = float.MaxValue;
+        bool contactWasStanding = false;
         int[] candidates = _secondaryReceiverIdx >= 0
             ? new[] { _activePlayerIdx, _secondaryReceiverIdx }
             : new[] { _activePlayerIdx };
@@ -538,14 +704,44 @@ public partial class MatchController : Node3D
         {
             if (idx < 0 || idx >= agents.Count) continue;
             var cand = agents[idx];
+            // Airborne players or players absorbing landing/dive/receive impact cannot execute a receive
+            if (!cand.IsGrounded || cand.RecoveryRemainingSec > 0.05f)
+                continue;
             float bodyDist = HorizontalDist(cand.GlobalPosition, ballPos);
             float platformDist = cand.PassPlatformWorldPos.DistanceTo(ballPos);
-            bool withinLimbHitbox = platformDist <= cand.RigConfig.PassPlatformHitRadiusMeters
-                || bodyDist <= cand.Profile.DiveReach * 0.72f;
-            if (withinLimbHitbox && bodyDist < contactDist)
+            float standingHorizRadius = cand.RigConfig.PassPlatformHitRadiusMeters + 0.18f;
+
+            bool inStandingPass = platformDist <= cand.RigConfig.PassPlatformHitRadiusMeters
+                || (bodyDist <= standingHorizRadius && ballPos.Y >= 0.45f);
+
+            bool inDiveReach = false;
+            if (!inStandingPass
+                && ballPos.Y <= cand.RigConfig.HipsHeightMeters * 0.85f
+                && bodyDist <= cand.Profile.DiveReach * 0.78f)
+            {
+                // Do not dive if the ball is still flying into standing reach before dropping near the floor
+                float toPlayerX = cand.GlobalPosition.X - ballPos.X;
+                float toPlayerZ = cand.GlobalPosition.Z - ballPos.Z;
+                float horizSpeedSq = ballVel.X * ballVel.X + ballVel.Z * ballVel.Z;
+                bool willArriveInStandingReach = false;
+                if (horizSpeedSq > 0.25f)
+                {
+                    float tClosest = MathF.Max(0f, (toPlayerX * ballVel.X + toPlayerZ * ballVel.Z) / horizSpeedSq);
+                    float closestX = ballPos.X + ballVel.X * tClosest;
+                    float closestZ = ballPos.Z + ballVel.Z * tClosest;
+                    float closestDist = MathF.Sqrt((cand.GlobalPosition.X - closestX) * (cand.GlobalPosition.X - closestX)
+                        + (cand.GlobalPosition.Z - closestZ) * (cand.GlobalPosition.Z - closestZ));
+                    float yAtClosest = ballPos.Y + ballVel.Y * tClosest - 0.5f * _spec.Gravity * tClosest * tClosest;
+                    willArriveInStandingReach = closestDist <= standingHorizRadius && yAtClosest >= 0.42f;
+                }
+                inDiveReach = !willArriveInStandingReach;
+            }
+
+            if ((inStandingPass || inDiveReach) && bodyDist < contactDist)
             {
                 contactDist = bodyDist;
                 contactIdx = idx;
+                contactWasStanding = inStandingPass;
             }
         }
 
@@ -574,11 +770,11 @@ public partial class MatchController : Node3D
         _minusSwingEvaluated = false;
 
         var receiver = agents[contactIdx];
-        bool wasDiving = contactDist > 0.75f;
+        bool wasDiving = !contactWasStanding;
         if (wasDiving)
             receiver.TriggerDiveRecovery(ballPos);
         else
-            receiver.TriggerPassPose(ballPos);
+            receiver.TriggerPassPose(ballPos, ballVel.Length());
 
         receiver.OnHitBall();
         _passerIdx = contactIdx;
@@ -616,6 +812,15 @@ public partial class MatchController : Node3D
         float aimErr = _debugVisuals.DrawShotComparison(ballPos.ToCore(), shot, targetY: 2.0f);
 
         _phase = RallyPhase.Setting;
+        if (_humanControlEnabled)
+        {
+            _humanOffenseOverride = null;
+            _humanBlockOverride = null;
+            _debugVisuals.SetHumanTargetMarker(null, Colors.White);
+            OpenHumanTacticalWindow(_activeSide == CourtSide.TeamA
+                ? HumanTacticalWindow.SetCall
+                : HumanTacticalWindow.BlockCall);
+        }
         string dirNote = _plannedSetDirection == SetDirection.BackSet ? " BACK-SET" : "";
         string zoneNote = _plannedTempo is AttackTempo.FirstQuick or AttackTempo.MinusTempo ? $" ({_plannedQuickZone})" : "";
         string decoyNote = _decoyPlayerIdx >= 0 ? $" | {team.Roster[_decoyPlayerIdx].Name} DECOY" : "";
@@ -638,6 +843,9 @@ public partial class MatchController : Node3D
 
         if (!TryRecordTouchOrFault(_activeSide, _setterIdx, ballPos))
             return;
+
+        if (_humanWindow is HumanTacticalWindow.SetCall or HumanTacticalWindow.BlockCall)
+            CloseHumanTacticalWindow();
 
         setter.TriggerSetPose();
         setter.OnHitBall();
@@ -669,10 +877,11 @@ public partial class MatchController : Node3D
         }
 
         // Structured AI Pipeline (L0→L3→L2): evaluate Setter Dump vs Tempo Set + Wit-vs-Wit delays + timing error
+        HumanOffenseOverride? offOv = (_humanControlEnabled && _activeSide == CourtSide.TeamA) ? _humanOffenseOverride : null;
         var setDecision = _ai.DecideSetExecution(
             BuildCourtSnapshot(), _setterIdx, _attackerIdx, _decoyPlayerIdx,
             _plannedTempo, _plannedQuickZone, _plannedSetDirection,
-            _offensePlan, _setIsInSystem, _rng);
+            _offensePlan, _setIsInSystem, _rng, offOv);
 
         if (setDecision.IsSetterDump && setDecision.DumpShot.HasValue && setDecision.DumpDecision.HasValue)
         {
@@ -709,8 +918,35 @@ public partial class MatchController : Node3D
             return;
         }
 
+        if (setDecision.IsFreeBall && setDecision.FreeBallShot.HasValue)
+        {
+            var freeShot = setDecision.FreeBallShot.Value;
+            _ball.Launch(ballPos, freeShot.ActualVelocity.ToGodot(), trailColor: new Color(0.55f, 0.90f, 1.0f));
+            _touchCooldown = 0.22f;
+            setter.SetCalloutTag("FREE!", 1.15f);
+            _debugVisuals.SpawnImpactEffect(ballPos, "FREE BALL!", new Color(0.55f, 0.90f, 1.0f));
+            _debugVisuals.ClearFunnelOverlay();
+
+            _decoyPlayerIdx = -1;
+            _committedBlockX = null;
+            _offensePlan = null;
+            TransitionSideToBase(_activeSide);
+            _activeSide = Opposite(_activeSide);
+            _phase = RallyPhase.IncomingBall;
+            float err = _debugVisuals.DrawShotComparison(ballPos.ToCore(), freeShot, targetY: _spec.BallRadius);
+            BeginLiveReceiveTracking(drawSimpleArc: false);
+            _statusLine = $"{team.Name}: [T{_touches.TouchCount}] {setter.Def.Name} SMART FREE BALL (Err {err:F2}m)";
+            _detailLine = "No viable attacker available — setter sent a safe free ball over the net.";
+            UpdateHud();
+            return;
+        }
+
+        if (setDecision.SelectedAttackerIndex >= 0 && setDecision.SelectedAttackerIndex < agents.Count)
+            _attackerIdx = setDecision.SelectedAttackerIndex;
+
         var attacker = agents[_attackerIdx];
         var setPlan = setDecision.SetPlan!.Value;
+        _plannedTempo = setPlan.Tempo;
         var shot = setPlan.Shot;
         _plannedSetContactTarget = setPlan.ContactTarget;
         _lastAttackWasBackSet = setPlan.Direction == SetDirection.BackSet;
@@ -754,7 +990,8 @@ public partial class MatchController : Node3D
 
     private void UpdatePreSetCommitSight()
     {
-        var commit = _ai.DecidePreSetCommit(BuildCourtSnapshot(), _attackerIdx, _decoyPlayerIdx);
+        HumanBlockOverride? blkOv = (_humanControlEnabled && _activeSide == CourtSide.TeamB) ? _humanBlockOverride : null;
+        var commit = _ai.DecidePreSetCommit(BuildCourtSnapshot(), _attackerIdx, _decoyPlayerIdx, blkOv);
         _assignedBlockers.Clear();
         _assignedBlockers.AddRange(commit.AssignedBlockers);
         ApplyAgentIntents(commit.Intents);
@@ -853,6 +1090,7 @@ public partial class MatchController : Node3D
             {
                 _attackerSwingCommitted = true;
                 attacker.TriggerSpikeSwing();
+                TriggerDefendersSplitStep(Opposite(_activeSide));
             }
 
             if (swingEval.IsMidAirWhiff)
@@ -887,9 +1125,13 @@ public partial class MatchController : Node3D
             attacker.OnHitBall();
 
             // Layer 3 Action Decision: Minimax Cross/Line/Tip/Tool + kinetic takeoff momentum transfer
+            HumanOffenseOverride? strikeOv = (_humanControlEnabled && _activeSide == CourtSide.TeamA) ? _humanOffenseOverride : null;
+            _humanOffenseOverride = null;
+            _debugVisuals.SetHumanTargetMarker(null, Colors.White);
+
             var strike = _ai.DecideAttackStrike(
                 BuildCourtSnapshot(), _attackerIdx, _plannedTempo, _plannedQuickZone,
-                _lastAttackWasBackSet, _assignedBlockers, _rng);
+                _lastAttackWasBackSet, _assignedBlockers, _rng, strikeOv);
             var shot = strike.Shot;
             if (strike.IsTool)
                 attacker.SetCalloutTag("TOOL!", 1.15f);
@@ -1142,6 +1384,11 @@ public partial class MatchController : Node3D
         foreach (var a in _agentsA.Concat(_agentsB))
             a.RefreshProfile();
 
+        CloseHumanTacticalWindow();
+        _humanOffenseOverride = null;
+        _humanBlockOverride = null;
+        _debugVisuals.SetHumanTargetMarker(null, Colors.White);
+
         if (_match.Winner.HasValue)
         {
             _phase = RallyPhase.MatchOver;
@@ -1153,10 +1400,11 @@ public partial class MatchController : Node3D
         }
 
         _phase = RallyPhase.PointOver;
-        _autoNextTimer = 1.8f;
+        _autoNextTimer = _statScaling.BetweenRallyTimeoutSec;
+        BeginBetweenRallyWalkBack();
 
         _statusLine = $"POINT {pointWinner}! [{recognized.Callout}] ({reason})";
-        _detailLine = "Next serve in 1.8s... (or press [Space])";
+        _detailLine = "Players walking to positions... (or press [Space])";
         UpdateHud();
     }
 
@@ -1335,6 +1583,292 @@ public partial class MatchController : Node3D
         UpdateHud();
     }
 
+    private void ToggleHumanControl()
+    {
+        _humanControlEnabled = !_humanControlEnabled;
+        if (!_humanControlEnabled)
+        {
+            CloseHumanTacticalWindow();
+            _humanServeOverride = null;
+            _humanOffenseOverride = null;
+            _humanBlockOverride = null;
+            _debugVisuals.SetHumanTargetMarker(null, Colors.White);
+        }
+        else if (_phase == RallyPhase.Ready && _match.ServingSide == CourtSide.TeamA)
+        {
+            OpenHumanTacticalWindow(HumanTacticalWindow.ServeTarget);
+        }
+        UpdateHud();
+    }
+
+    private void OpenHumanTacticalWindow(HumanTacticalWindow window)
+    {
+        _humanWindow = window;
+        if (window is HumanTacticalWindow.SetCall or HumanTacticalWindow.BlockCall)
+        {
+            _humanWindowRealTimer = _statScaling.TacticalCallWindowRealSec;
+            Engine.TimeScale = _statScaling.TacticalSlowMoScale;
+        }
+        UpdateHud();
+    }
+
+    private void CloseHumanTacticalWindow()
+    {
+        _humanWindow = HumanTacticalWindow.None;
+        _humanWindowRealTimer = 0f;
+        Engine.TimeScale = SpeedSteps[_speedIndex];
+        _hud?.SetHumanControlState(_humanControlEnabled, "");
+    }
+
+    private void ConfirmHumanTacticalWindow()
+    {
+        if (_humanWindow == HumanTacticalWindow.ServeTarget)
+            StartServe();
+        else if (_humanWindow is HumanTacticalWindow.SetCall or HumanTacticalWindow.BlockCall)
+            CloseHumanTacticalWindow();
+    }
+
+    private Vector3? RaycastCourtPlane(Vector2 screenPos)
+    {
+        var cam = GetViewport()?.GetCamera3D();
+        if (cam == null) return null;
+        Vector3 origin = cam.ProjectRayOrigin(screenPos);
+        Vector3 dir = cam.ProjectRayNormal(screenPos);
+        if (MathF.Abs(dir.Y) < 1e-4f) return null;
+        float t = -origin.Y / dir.Y;
+        if (t <= 0f) return null;
+        return origin + dir * t;
+    }
+
+    /// <summary>
+    /// Picks a character directly from a 3D mouse ray by testing closest distance from the camera ray
+    /// to each agent's vertical body segment (feet to head) — works accurately from any camera angle.
+    /// </summary>
+    private int PickAgentByScreenClick(Vector2 screenPos, List<PlayerAgent> agents, bool frontRowOnly = false)
+    {
+        var cam = GetViewport()?.GetCamera3D();
+        if (cam == null) return -1;
+        Vector3 rayO = cam.ProjectRayOrigin(screenPos);
+        Vector3 rayD = cam.ProjectRayNormal(screenPos).Normalized();
+
+        int bestIdx = -1;
+        float bestDist = 0.65f; // generous 3D capsule radius around torso/head/legs
+
+        for (int i = 0; i < agents.Count; i++)
+        {
+            if (frontRowOnly && !agents[i].IsFrontRow)
+                continue;
+
+            Vector3 p = agents[i].GlobalPosition;
+            float h = agents[i].Def.EffectiveBody.HeightMeters;
+
+            // Sample 3 vertical anchor points along the player's body (feet/knees, torso, head)
+            for (int k = 0; k < 3; k++)
+            {
+                float y = p.Y + h * (0.20f + 0.35f * k);
+                Vector3 sample = new(p.X, y, p.Z);
+                Vector3 toSample = sample - rayO;
+                float proj = toSample.Dot(rayD);
+                if (proj <= 0f) continue;
+                float perpDist = (sample - (rayO + rayD * proj)).Length();
+                if (perpDist < bestDist)
+                {
+                    bestDist = perpDist;
+                    bestIdx = i;
+                }
+            }
+        }
+        return bestIdx;
+    }
+
+    private List<int> GetTeamASpikerOptions()
+    {
+        var list = new List<int>(_agentsA.Count);
+        for (int i = 0; i < _agentsA.Count; i++)
+        {
+            if (i != _setterIdx)
+                list.Add(i);
+        }
+        return list;
+    }
+
+    private void HandleHumanCourtClick(Vector2 screenPos)
+    {
+        if (_humanWindow == HumanTacticalWindow.SetCall)
+        {
+            // 1. Direct 3D click on any Team A character (spiker = set to them, setter = Setter Dump!)
+            int clickedA = PickAgentByScreenClick(screenPos, _agentsA);
+            if (clickedA >= 0)
+            {
+                var cur = _humanOffenseOverride ?? new HumanOffenseOverride();
+                if (clickedA == _setterIdx)
+                {
+                    _humanOffenseOverride = cur with { PreferredAttackerIndex = null, ForceSetterDump = true };
+                    _agentsA[clickedA].SetCalloutTag("★ DUMP!", 1.2f);
+                }
+                else
+                {
+                    _humanOffenseOverride = cur with { PreferredAttackerIndex = clickedA, ForceSetterDump = false };
+                    _agentsA[clickedA].SetCalloutTag("★ SET ME!", 1.2f);
+                }
+                UpdateHud();
+                return;
+            }
+
+            // 2. Otherwise click on Team B's court floor to set exact spike landing spot
+            var hit = RaycastCourtPlane(screenPos);
+            if (hit.HasValue && hit.Value.Z > 0f)
+            {
+                var clamped = HumanTacticalOverride.ClampToOpponentCourt(hit.Value.ToCore(), CourtSide.TeamA, _spec);
+                var cur = _humanOffenseOverride ?? new HumanOffenseOverride();
+                _humanOffenseOverride = cur with { PreferredSpikeSpotXZ = clamped };
+                _debugVisuals.SetHumanTargetMarker(clamped.ToGodot(), new Color(1.0f, 0.85f, 0.22f, 0.95f));
+                UpdateHud();
+            }
+            return;
+        }
+
+        if (_humanWindow == HumanTacticalWindow.BlockCall)
+        {
+            // Direct 3D click on any front-row Team B attacker to commit block onto them
+            int clickedOpp = PickAgentByScreenClick(screenPos, _agentsB, frontRowOnly: true);
+            if (clickedOpp >= 0)
+            {
+                _humanBlockOverride = new HumanBlockOverride(BlockOrder.Commit, clickedOpp);
+                _agentsB[clickedOpp].SetCalloutTag("★ TARGET!", 1.2f);
+                UpdatePreSetCommitSight();
+                UpdateHud();
+            }
+            return;
+        }
+
+        if (_humanWindow == HumanTacticalWindow.ServeTarget)
+        {
+            var hit = RaycastCourtPlane(screenPos);
+            if (hit.HasValue && hit.Value.Z > 0f)
+            {
+                var clamped = HumanTacticalOverride.ClampToOpponentCourt(hit.Value.ToCore(), CourtSide.TeamA, _spec);
+                bool? jumpPref = _humanServeOverride?.ForceJumpServe;
+                _humanServeOverride = new HumanServeOverride(clamped, jumpPref);
+                _debugVisuals.SetHumanTargetMarker(clamped.ToGodot(), new Color(0.24f, 1.0f, 0.52f, 0.95f));
+                UpdateHud();
+            }
+        }
+    }
+
+    private bool HandleHumanWindowKey(Key keycode)
+    {
+        if (_humanWindow == HumanTacticalWindow.ServeTarget)
+        {
+            if (keycode == Key.J)
+            {
+                bool nextJump = !(_humanServeOverride?.ForceJumpServe ?? true);
+                var spot = _humanServeOverride?.TargetSpotXZ ?? new Vec3(0f, _spec.BallRadius, _spec.HalfLength * 0.65f);
+                _humanServeOverride = new HumanServeOverride(spot, nextJump);
+                UpdateHud();
+                return true;
+            }
+            return false;
+        }
+
+        if (_humanWindow == HumanTacticalWindow.SetCall)
+        {
+            var opts = GetTeamASpikerOptions();
+            if (keycode == Key.Space) { CloseHumanTacticalWindow(); return true; }
+            if (keycode == Key.Key1 && opts.Count > 0)
+            {
+                _humanOffenseOverride = (_humanOffenseOverride ?? new HumanOffenseOverride()) with { PreferredAttackerIndex = opts[0], ForceSetterDump = false };
+                _agentsA[opts[0]].SetCalloutTag("SET ME!", 0.9f);
+                UpdateHud();
+                return true;
+            }
+            if (keycode == Key.Key2 && opts.Count > 1)
+            {
+                _humanOffenseOverride = (_humanOffenseOverride ?? new HumanOffenseOverride()) with { PreferredAttackerIndex = opts[1], ForceSetterDump = false };
+                _agentsA[opts[1]].SetCalloutTag("SET ME!", 0.9f);
+                UpdateHud();
+                return true;
+            }
+            if (keycode == Key.Key3 && opts.Count > 2)
+            {
+                _humanOffenseOverride = (_humanOffenseOverride ?? new HumanOffenseOverride()) with { PreferredAttackerIndex = opts[2], ForceSetterDump = false };
+                _agentsA[opts[2]].SetCalloutTag("SET ME!", 0.9f);
+                UpdateHud();
+                return true;
+            }
+            if (keycode == Key.Key4)
+            {
+                _humanOffenseOverride = (_humanOffenseOverride ?? new HumanOffenseOverride()) with { PreferredAttackerIndex = null, ForceSetterDump = true };
+                UpdateHud();
+                return true;
+            }
+        }
+        else if (_humanWindow == HumanTacticalWindow.BlockCall)
+        {
+            if (keycode == Key.Space) { CloseHumanTacticalWindow(); return true; }
+            if (keycode == Key.Key1)
+            {
+                _humanBlockOverride = new HumanBlockOverride(BlockOrder.Read);
+                UpdatePreSetCommitSight();
+                UpdateHud();
+                return true;
+            }
+            if (keycode == Key.Key2)
+            {
+                int mbIdx = _agentsB.FindIndex(a => a.IsFrontRow && a.Def.Role == Role.MiddleBlocker);
+                _humanBlockOverride = new HumanBlockOverride(BlockOrder.Commit, mbIdx >= 0 ? mbIdx : null);
+                UpdatePreSetCommitSight();
+                UpdateHud();
+                return true;
+            }
+            if (keycode == Key.Key3)
+            {
+                int wsIdx = _agentsB.FindIndex(a => a.IsFrontRow && a.Def.Role == Role.WingSpiker);
+                _humanBlockOverride = new HumanBlockOverride(BlockOrder.Commit, wsIdx >= 0 ? wsIdx : null);
+                UpdatePreSetCommitSight();
+                UpdateHud();
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private string BuildHumanTacticalPrompt()
+    {
+        if (!_humanControlEnabled) return "";
+        if (_humanWindow == HumanTacticalWindow.ServeTarget)
+        {
+            string style = _humanServeOverride?.ForceJumpServe.HasValue == true
+                ? (_humanServeOverride.Value.ForceJumpServe.Value ? "JUMP" : "FLOAT")
+                : "AUTO";
+            string aim = _humanServeOverride.HasValue
+                ? $"({ _humanServeOverride.Value.TargetSpotXZ.X:0.0}, { _humanServeOverride.Value.TargetSpotXZ.Z:0.0})"
+                : "Click Opp Court";
+            return $"SERVE AIM [{aim}] | Style [J]: {style} | [Space] SERVE";
+        }
+        if (_humanWindow == HumanTacticalWindow.SetCall)
+        {
+            var opts = GetTeamASpikerOptions();
+            var parts = new List<string>(4);
+            for (int i = 0; i < opts.Count && i < 3; i++)
+            {
+                string mark = _humanOffenseOverride?.PreferredAttackerIndex == opts[i] ? "*" : "";
+                parts.Add($"[{i + 1}]{mark}{_agentsA[opts[i]].Def.Name}");
+            }
+            string dumpMark = _humanOffenseOverride?.ForceSetterDump == true ? "*" : "";
+            parts.Add($"[4]{dumpMark}DUMP");
+            string spikeMark = _humanOffenseOverride?.PreferredSpikeSpotXZ.HasValue == true ? "Target SET" : "Click Opp Court=Spike";
+            return $"SET CALL ({_humanWindowRealTimer:0.0}s): {string.Join("  ", parts)} | {spikeMark} | [Space] Go";
+        }
+        if (_humanWindow == HumanTacticalWindow.BlockCall)
+        {
+            string cur = _humanBlockOverride.HasValue ? _humanBlockOverride.Value.Order.ToString().ToUpper() : "AUTO";
+            return $"BLOCK CALL ({_humanWindowRealTimer:0.0}s) [{cur}]: [1] Read  [2] Commit MB  [3] Commit Wing  | Click Opp=Commit | [Space] Go";
+        }
+        return "";
+    }
+
     private void UpdateHud()
     {
         string? compactTrace = _ai?.LastTrace?.ToCompactLine();
@@ -1347,5 +1881,6 @@ public partial class MatchController : Node3D
             compactTraceLine: compactTrace,
             fullTraceReport: fullTrace,
             tracePanelOn: _showTracePanel);
+        _hud.SetHumanControlState(_humanControlEnabled, BuildHumanTacticalPrompt());
     }
 }

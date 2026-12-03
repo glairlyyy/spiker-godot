@@ -3,6 +3,59 @@ using Spiker.Core.Court;
 namespace Spiker.Core.Players;
 
 /// <summary>
+/// Anthropometric frame archetype affecting shoulder/hip visual width and rig proportions.
+/// </summary>
+public enum BodyBuild
+{
+    Slim,
+    Athletic,
+    Power
+}
+
+/// <summary>
+/// Basic stylized anime hair silhouettes for procedural/generic players.
+/// </summary>
+public enum HairStyle
+{
+    ShortSpiky,
+    Messy,
+    Bob,
+    Ponytail,
+    Swept
+}
+
+/// <summary>
+/// Real-world physical anthropometry for a player (geometry-pure: never penalizes Body Stats).
+/// </summary>
+public readonly record struct BodyProfile(
+    float HeightMeters = 1.80f,
+    float WingspanRatio = 1.00f,
+    BodyBuild Build = BodyBuild.Athletic,
+    bool IsRightHanded = true)
+{
+    public static readonly BodyProfile Default = new();
+
+    public BodyProfile Clamped() => new(
+        HeightMeters: System.Math.Clamp(HeightMeters, 1.55f, 2.15f),
+        WingspanRatio: System.Math.Clamp(WingspanRatio, 0.92f, 1.12f),
+        Build: Build,
+        IsRightHanded: IsRightHanded);
+}
+
+/// <summary>
+/// Visual appearance metadata for procedural cel-shaded rigs or external .vrm/.glb models.
+/// </summary>
+public readonly record struct AppearanceProfile(
+    HairStyle HairStyle = HairStyle.ShortSpiky,
+    string HairColorHex = "#242736",
+    string SkinToneHex = "#F2D9C2",
+    int JerseyNumber = 1,
+    string ModelPath = "")
+{
+    public static readonly AppearanceProfile Default = new();
+}
+
+/// <summary>
 /// A single player on a 4v4 roster.
 /// </summary>
 public sealed record PlayerDef(
@@ -10,8 +63,13 @@ public sealed record PlayerDef(
     string Name,
     Role Role,
     PlayerStats Stats,
-    PlayerHabits Habits = default
-);
+    PlayerHabits Habits = default,
+    BodyProfile? Body = null,
+    AppearanceProfile? Appearance = null)
+{
+    public BodyProfile EffectiveBody => (Body ?? BodyProfile.Default).Clamped();
+    public AppearanceProfile EffectiveAppearance => Appearance ?? AppearanceProfile.Default;
+}
 
 /// <summary>
 /// 4v4 team composition archetype determined by the 4th Flex slot (S, MB, or WS).
@@ -74,31 +132,31 @@ public static class TeamPresets
         {
             TeamComp.TwinTowers => new List<PlayerDef>
             {
-                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat, habits),
-                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat, habits),
-                MakePlayer($"{prefix}_MB2", "MB2", Role.MiddleBlocker, baseStat, habits),
-                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat, habits)
+                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat, habits, slotOrdinal: 0),
+                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat, habits, slotOrdinal: 1),
+                MakePlayer($"{prefix}_MB2", "MB2", Role.MiddleBlocker, baseStat, habits, slotOrdinal: 2),
+                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat, habits, slotOrdinal: 3)
             },
             TeamComp.TwinSetter => new List<PlayerDef>
             {
-                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat, habits),
-                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat, habits),
-                MakePlayer($"{prefix}_S2", "S2", Role.Setter, baseStat, habits),
-                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat, habits)
+                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat, habits, slotOrdinal: 0),
+                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat, habits, slotOrdinal: 1),
+                MakePlayer($"{prefix}_S2", "S2", Role.Setter, baseStat, habits, slotOrdinal: 2),
+                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat, habits, slotOrdinal: 3)
             },
             _ => new List<PlayerDef>
             {
-                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat, habits),
-                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat, habits),
-                MakePlayer($"{prefix}_WS2", "WS2", Role.WingSpiker, baseStat, habits),
-                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat, habits)
+                MakePlayer($"{prefix}_WS1", "WS1", Role.WingSpiker, baseStat, habits, slotOrdinal: 0),
+                MakePlayer($"{prefix}_S1", "S1", Role.Setter, baseStat, habits, slotOrdinal: 1),
+                MakePlayer($"{prefix}_WS2", "WS2", Role.WingSpiker, baseStat, habits, slotOrdinal: 2),
+                MakePlayer($"{prefix}_MB1", "MB1", Role.MiddleBlocker, baseStat, habits, slotOrdinal: 3)
             }
         };
 
         return new TeamDef(name, side, roster);
     }
 
-    private static PlayerDef MakePlayer(string id, string label, Role role, float b, PlayerHabits habits)
+    private static PlayerDef MakePlayer(string id, string label, Role role, float b, PlayerHabits habits, int slotOrdinal)
     {
         PlayerStats stats = role switch
         {
@@ -109,6 +167,27 @@ public static class TeamPresets
             _ => new PlayerStats(
                 Strength: b + 8, Agility: b + 4, Endurance: b, Flexibility: b + 4, Wit: b)
         };
-        return new PlayerDef(id, label, role, stats.Clamped(), habits);
+
+        BodyProfile body = (role, slotOrdinal) switch
+        {
+            (Role.MiddleBlocker, 0) => new BodyProfile(HeightMeters: 2.01f, WingspanRatio: 1.05f, Build: BodyBuild.Power, IsRightHanded: true),
+            (Role.MiddleBlocker, _) => new BodyProfile(HeightMeters: 1.95f, WingspanRatio: 1.03f, Build: BodyBuild.Athletic, IsRightHanded: true),
+            (Role.Setter, 0) => new BodyProfile(HeightMeters: 1.82f, WingspanRatio: 1.00f, Build: BodyBuild.Slim, IsRightHanded: true),
+            (Role.Setter, _) => new BodyProfile(HeightMeters: 1.74f, WingspanRatio: 0.99f, Build: BodyBuild.Slim, IsRightHanded: false),
+            (Role.WingSpiker, 2) => new BodyProfile(HeightMeters: 1.68f, WingspanRatio: 1.02f, Build: BodyBuild.Slim, IsRightHanded: false),
+            _ => new BodyProfile(HeightMeters: 1.88f, WingspanRatio: 1.02f, Build: BodyBuild.Power, IsRightHanded: true)
+        };
+
+        AppearanceProfile appearance = (role, slotOrdinal) switch
+        {
+            (Role.MiddleBlocker, 0) => new AppearanceProfile(HairStyle.ShortSpiky, "#1C1E26", "#EBC8AE", JerseyNumber: 11),
+            (Role.MiddleBlocker, _) => new AppearanceProfile(HairStyle.Swept, "#4A3728", "#F1D4BC", JerseyNumber: 7),
+            (Role.Setter, 0) => new AppearanceProfile(HairStyle.Bob, "#1E2A45", "#F5DEC9", JerseyNumber: 9),
+            (Role.Setter, _) => new AppearanceProfile(HairStyle.Ponytail, "#3B283C", "#F3D9C3", JerseyNumber: 2),
+            (Role.WingSpiker, 2) => new AppearanceProfile(HairStyle.Messy, "#D96B27", "#F4D9C1", JerseyNumber: 10),
+            _ => new AppearanceProfile(HairStyle.ShortSpiky, "#272A35", "#E8C3A7", JerseyNumber: 4)
+        };
+
+        return new PlayerDef(id, label, role, stats.Clamped(), habits, body, appearance);
     }
 }

@@ -1,4 +1,5 @@
 using Spiker.Core.Math;
+using Spiker.Core.Players;
 
 namespace Spiker.Core.Animation;
 
@@ -20,7 +21,10 @@ public enum PlayerPoseAction
     DiveReach,
     Backpedal,
     SideShuffleLeft,
-    SideShuffleRight
+    SideShuffleRight,
+    Walk,
+    SplitStep,
+    RelaxedIdle
 }
 
 /// <summary>
@@ -56,6 +60,51 @@ public sealed record RigConfig(
     float SwingHandContactRadiusScale = 1.18f)
 {
     public static readonly RigConfig Default = new();
+
+    /// <summary>
+    /// Derives real per-player limb lengths, shoulder/hip frame widths, and block hand spread
+    /// from <see cref="BodyProfile"/> relative to <see cref="StatScalingConfig.ReferenceHeightMeters"/>.
+    /// </summary>
+    public static RigConfig FromBodyProfile(BodyProfile body, StatScalingConfig? scaling = null)
+    {
+        var cfg = scaling ?? StatScalingConfig.Default;
+        var b = body.Clamped();
+        float hScale = b.HeightMeters / MathF.Max(1.0f, cfg.ReferenceHeightMeters);
+        float armScale = hScale * b.WingspanRatio;
+        float widthScale = hScale * b.Build switch
+        {
+            BodyBuild.Slim => cfg.SlimBuildWidthScale,
+            BodyBuild.Power => cfg.PowerBuildWidthScale,
+            _ => cfg.AthleticBuildWidthScale
+        };
+        var d = Default;
+        return d with
+        {
+            HipsHeightMeters = d.HipsHeightMeters * hScale,
+            TorsoLengthMeters = d.TorsoLengthMeters * hScale,
+            HeadRadiusMeters = d.HeadRadiusMeters * (0.5f + 0.5f * hScale),
+            ShoulderHalfWidthMeters = d.ShoulderHalfWidthMeters * widthScale,
+            HipHalfWidthMeters = d.HipHalfWidthMeters * widthScale,
+            UpperArmLengthMeters = d.UpperArmLengthMeters * armScale,
+            ForearmLengthMeters = d.ForearmLengthMeters * armScale,
+            HandLengthMeters = d.HandLengthMeters * armScale,
+            ThighLengthMeters = d.ThighLengthMeters * hScale,
+            ShinLengthMeters = d.ShinLengthMeters * hScale,
+            BlockHandWidthMeters = d.BlockHandWidthMeters * armScale,
+            BlockHandHeightMeters = d.BlockHandHeightMeters * armScale,
+            BlockFullSpreadHalfWidthMeters = d.BlockFullSpreadHalfWidthMeters * MathF.Max(widthScale, armScale)
+        };
+    }
+
+    /// <summary>
+    /// Overhead standing reach derived strictly from articulated rig limb geometry (zero hardcoded height).
+    /// </summary>
+    public float ComputeStandingReach(StatScalingConfig? scaling = null)
+    {
+        var cfg = scaling ?? StatScalingConfig.Default;
+        float armLen = UpperArmLengthMeters + ForearmLengthMeters + HandLengthMeters;
+        return HipsHeightMeters + TorsoLengthMeters + armLen * cfg.StandingReachArmExtensionRatio;
+    }
 }
 
 /// <summary>
@@ -79,7 +128,12 @@ public readonly record struct RigPoseInput(
     float SwingFollowDurationSec = 0f,
     float DiveExtendDurationSec = 0f,
     float HeadLookYawRad = 0f,
-    float HeadLookPitchRad = 0f);
+    float HeadLookPitchRad = 0f,
+    float LocalForwardAccel = 0f,
+    float LocalLeftAccel = 0f,
+    float IdlePhaseOffsetRad = 0f,
+    float TotalTimeSec = 0f,
+    StatScalingConfig? Scaling = null);
 
 /// <summary>
 /// Solved local-space joint rotations, root offset, and forward-kinematics hitbox anchors.

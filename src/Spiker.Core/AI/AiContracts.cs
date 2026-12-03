@@ -1,4 +1,5 @@
 using System.Text;
+using Spiker.Core.Animation;
 using Spiker.Core.Court;
 using Spiker.Core.Match;
 using Spiker.Core.Math;
@@ -117,7 +118,11 @@ public readonly record struct AgentSnapshot(
     float CurrentApproachMomentum01,
     float TakeoffMomentum01,
     bool CanJump,
-    bool CanDoubleJumpNow);
+    bool CanDoubleJumpNow,
+    RigConfig? RigConfig = null)
+{
+    public RigConfig EffectiveRigConfig => RigConfig ?? RigConfig.FromBodyProfile(LiveDef.EffectiveBody);
+}
 
 /// <summary>
 /// Immutable read-only snapshot of the live court state supplied to pure AI layers.

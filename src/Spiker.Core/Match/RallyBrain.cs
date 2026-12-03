@@ -1,3 +1,4 @@
+using Spiker.Core.Animation;
 using Spiker.Core.Ball;
 using Spiker.Core.Court;
 using Spiker.Core.Math;
@@ -10,7 +11,7 @@ namespace Spiker.Core.Match;
 /// Can be serialized/loaded from JSON for rapid balance iteration.
 /// </summary>
 public sealed record MatchTuning(
-    float SoleSetterReceivePenaltySec = 0.22f,
+    float SoleSetterReceivePenaltySec = 0.45f,
     float NonSetterRolePenaltyMeters = 100f,
     float FrontRowSetterPreferencePenaltyMeters = 8f,
     float InSystemWidthRatio = 0.44f,
@@ -281,7 +282,7 @@ public static class RallyBrain
 
         Vec3 aim;
         bool isShortTactical = targetDecision.HasValue && targetDecision.Value.Kind == ServeTargetKind.Short;
-        if (targetDecision.HasValue && targetDecision.Value.Kind != ServeTargetKind.Balanced)
+        if (targetDecision.HasValue && (targetDecision.Value.Kind != ServeTargetKind.Balanced || targetDecision.Value.Rationale == "HUMAN TARGET"))
         {
             aim = targetDecision.Value.AimPoint with { Y = court.BallRadius };
         }
@@ -357,12 +358,20 @@ public static class RallyBrain
         AttackTempo tempo,
         CourtSpec court,
         Random rng,
-        MatchTuning? tuning = null)
+        MatchTuning? tuning = null,
+        RigConfig? attackerRigConfig = null,
+        StatScalingConfig? scaling = null,
+        float expectedApproachMomentum01 = 0.75f,
+        float? contactHeightOverride = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
-        var setterProf = setter.Stats.ToPhysicalProfile();
-        var atkProf = attacker.Stats.ToPhysicalProfile();
-        float contactY = MathF.Max(court.NetHeight + court.BallRadius * 1.5f, atkProf.MaxReachHeight - court.BallRadius);
+        var sCfg = scaling ?? StatScalingConfig.Default;
+        var setterProf = setter.Stats.ToPhysicalProfile(sCfg, setter.EffectiveBody);
+        var atkRig = attackerRigConfig ?? RigConfig.FromBodyProfile(attacker.EffectiveBody, sCfg);
+        var atkProf = attacker.Stats.ToPhysicalProfile(sCfg, attacker.EffectiveBody);
+        float strikeApexY = JumpTiming.ComputeAttackerStrikeApexY(atkProf, atkRig, expectedApproachMomentum01);
+        float defaultContactY = strikeApexY - court.BallRadius - sCfg.SetterStrikeComfortMarginMeters;
+        float contactY = MathF.Max(court.BallRadius * 2f, contactHeightOverride ?? defaultContactY);
         var contactTarget = new Vec3(attackSpotXZ.X, contactY, attackSpotXZ.Z);
 
         float apex = contactY + tempo switch
@@ -510,7 +519,8 @@ public static class RallyBrain
         TeamOrders? orders = null,
         AerodynamicsConfig? aero = null,
         IReadOnlyList<Vec3>? blockerPositions = null,
-        float approachMomentum01 = 1.0f)
+        float approachMomentum01 = 1.0f,
+        Vec3? customAimSpot = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var aeroCfg = aero ?? AerodynamicsConfig.Default;
@@ -522,11 +532,13 @@ public static class RallyBrain
         float sameSideSign = MathF.Sign(contactPos.X == 0f ? 1f : contactPos.X);
         float crossSign = -sameSideSign;
 
-        SpikeAimOrder chosenAim = ord.SpikeAim == SpikeAimOrder.Auto
-            ? ChooseSmartSpikeAim(attacker, contactPos, blockerPositions, rng)
-            : ord.SpikeAim;
+        SpikeAimOrder chosenAim = customAimSpot.HasValue
+            ? SpikeAimOrder.Cross
+            : (ord.SpikeAim == SpikeAimOrder.Auto
+                ? ChooseSmartSpikeAim(attacker, contactPos, blockerPositions, rng)
+                : ord.SpikeAim);
 
-        if (chosenAim == SpikeAimOrder.Tip)
+        if (!customAimSpot.HasValue && chosenAim == SpikeAimOrder.Tip)
         {
             float tipX = contactPos.X * 0.65f;
             float tipZ = oppSign * (court.AttackLineDistance * 0.85f);
@@ -537,17 +549,28 @@ public static class RallyBrain
             return new ShotResult(tipVel, actualTip, tipAim);
         }
 
-        float aimX = chosenAim == SpikeAimOrder.Line
-            ? sameSideSign * usableHalfW * 0.92f
-            : crossSign * (float)(0.25 + rng.NextDouble() * 0.75) * usableHalfW;
-
         bool isBackRow = MathF.Abs(contactPos.Z) >= court.AttackLineDistance * 0.72f;
-        float minZ = isBackRow
-            ? court.HalfLength * 0.62f
-            : court.AttackLineDistance + court.HalfLength * 0.08f;
-        float maxZ = court.HalfLength * (1f - cfg.SpikeMarginDepthRatio);
-        float aimZ = oppSign * (minZ + (float)rng.NextDouble() * MathF.Max(0.5f, maxZ - minZ));
-        var aim = new Vec3(aimX, court.BallRadius, aimZ);
+        Vec3 aim;
+        if (customAimSpot.HasValue)
+        {
+            float clampedX = System.Math.Clamp(customAimSpot.Value.X, -usableHalfW, usableHalfW);
+            float maxZ = court.HalfLength * (1f - cfg.SpikeMarginDepthRatio);
+            float clampedDepth = System.Math.Clamp(customAimSpot.Value.Z * oppSign, court.BallRadius * 3f, maxZ);
+            aim = new Vec3(clampedX, court.BallRadius, oppSign * clampedDepth);
+        }
+        else
+        {
+            float aimX = chosenAim == SpikeAimOrder.Line
+                ? sameSideSign * usableHalfW * 0.92f
+                : crossSign * (float)(0.25 + rng.NextDouble() * 0.75) * usableHalfW;
+
+            float minZ = isBackRow
+                ? court.HalfLength * 0.62f
+                : court.AttackLineDistance + court.HalfLength * 0.08f;
+            float maxZ = court.HalfLength * (1f - cfg.SpikeMarginDepthRatio);
+            float aimZ = oppSign * (minZ + (float)rng.NextDouble() * MathF.Max(0.5f, maxZ - minZ));
+            aim = new Vec3(aimX, court.BallRadius, aimZ);
+        }
 
         float minNetClearY = court.NetHeight + court.BallRadius + cfg.SpikeNetClearanceMeters
             + (isBackRow ? cfg.BackRowSpikeExtraNetClearanceMeters : 0f);
@@ -854,15 +877,23 @@ public static class RallyBrain
         CourtSpec court,
         Random rng,
         MatchTuning? tuning = null,
-        TempoLadderTuning? tempoTuning = null)
+        TempoLadderTuning? tempoTuning = null,
+        RigConfig? attackerRigConfig = null,
+        StatScalingConfig? scaling = null,
+        float expectedApproachMomentum01 = 0.85f,
+        float? contactHeightOverride = null)
     {
         var cfg = tuning ?? MatchTuning.Default;
         var tCfg = tempoTuning ?? TempoLadderTuning.Default;
+        var sCfg = scaling ?? StatScalingConfig.Default;
         var profile = tCfg.GetProfile(tempo);
-        var setterProf = setter.Stats.ToPhysicalProfile();
-        var atkProf = attacker.Stats.ToPhysicalProfile();
+        var setterProf = setter.Stats.ToPhysicalProfile(sCfg, setter.EffectiveBody);
+        var atkRig = attackerRigConfig ?? RigConfig.FromBodyProfile(attacker.EffectiveBody, sCfg);
+        var atkProf = attacker.Stats.ToPhysicalProfile(sCfg, attacker.EffectiveBody);
 
-        float contactY = MathF.Max(court.NetHeight + court.BallRadius * 1.5f, atkProf.MaxReachHeight - court.BallRadius);
+        float strikeApexY = JumpTiming.ComputeAttackerStrikeApexY(atkProf, atkRig, expectedApproachMomentum01);
+        float defaultContactY = strikeApexY - court.BallRadius - sCfg.SetterStrikeComfortMarginMeters;
+        float contactY = MathF.Max(court.BallRadius * 2f, contactHeightOverride ?? defaultContactY);
         var contactTarget = new Vec3(attackSpotXZ.X, contactY, attackSpotXZ.Z);
 
         Vec3 idealVel;

@@ -97,7 +97,11 @@ public sealed class AiMatchOrchestrator
     /// <summary>
     /// Executes Layer 3 Serve targeting and ballistic launch calculation.
     /// </summary>
-    public ServeDecisionOutput DecideServe(CourtSnapshot snapshot, int serverIndex, Random rng)
+    public ServeDecisionOutput DecideServe(
+        CourtSnapshot snapshot,
+        int serverIndex,
+        Random rng,
+        HumanServeOverride? humanOverride = null)
     {
         var output = ServeDecision.DecideServe(
             snapshot,
@@ -106,7 +110,8 @@ public sealed class AiMatchOrchestrator
             rng,
             MatchTuning,
             ServeTargetTuning,
-            RigConfig);
+            RigConfig,
+            humanOverride);
         RecordTrace(output.Trace);
         return output;
     }
@@ -163,7 +168,8 @@ public sealed class AiMatchOrchestrator
     public BlockDecisionOutput DecidePreSetCommit(
         CourtSnapshot snapshot,
         int attackerIndex,
-        int decoyIndex)
+        int decoyIndex,
+        HumanBlockOverride? humanOverride = null)
     {
         var output = BlockDecision.DecidePreSetCommit(
             snapshot,
@@ -172,7 +178,8 @@ public sealed class AiMatchOrchestrator
             Court,
             BlockTuning,
             PerceptionConfig,
-            StatScaling);
+            StatScaling,
+            humanOverride);
         RecordTrace(output.Trace);
         return output;
     }
@@ -190,7 +197,8 @@ public sealed class AiMatchOrchestrator
         SetDirection plannedDir,
         SynchronizedOffensePlan? offensePlan,
         bool inSystem,
-        Random rng)
+        Random rng,
+        HumanOffenseOverride? humanOverride = null)
     {
         var output = OffenseDecision.DecideSetExecution(
             snapshot,
@@ -209,7 +217,8 @@ public sealed class AiMatchOrchestrator
             DumpToolTuning,
             BlockTuning,
             RigConfig,
-            StatScaling);
+            StatScaling,
+            humanOverride);
         RecordTrace(output.Trace);
         return output;
     }
@@ -305,7 +314,8 @@ public sealed class AiMatchOrchestrator
         QuickZone plannedZone,
         bool lastAttackWasBackSet,
         IReadOnlyList<int> assignedBlockers,
-        Random rng)
+        Random rng,
+        HumanOffenseOverride? humanOverride = null)
     {
         var output = OffenseDecision.DecideAttackStrike(
             snapshot,
@@ -318,7 +328,8 @@ public sealed class AiMatchOrchestrator
             rng,
             MatchTuning,
             BlockTuning,
-            DumpToolTuning);
+            DumpToolTuning,
+            humanOverride);
         RecordTrace(output.Trace);
         return output;
     }

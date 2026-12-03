@@ -149,7 +149,8 @@ public static class PlayerPerception
         IReadOnlyList<Vec3> playerPositions,
         IReadOnlyList<Vec3?> perceivedSpots,
         IReadOnlyList<float>? recoveryRemainingSec = null,
-        PerceptionConfig? config = null)
+        PerceptionConfig? config = null,
+        float soleSetterReceivePenaltySec = 0f)
     {
         var cfg = config ?? PerceptionConfig.Default;
         int n = team.Roster.Count;
@@ -186,6 +187,10 @@ public static class PlayerPerception
                 ? recoveryRemainingSec[i]
                 : 0f;
             float eta = recovery + prof.ReactionDelaySec + dist / prof.MaxRunSpeed;
+
+            // Keep the sole Setter free for Touch 2 unless no teammate can reach Touch 1
+            if (team.Comp != TeamComp.TwinSetter && p.Role == Role.Setter)
+                eta += soleSetterReceivePenaltySec;
 
             candidates.Add((i, eta, dist, p.Stats.Wit));
         }

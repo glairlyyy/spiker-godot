@@ -36,7 +36,10 @@ public readonly record struct SetPhaseDecisionOutput(
     Vec3 TargetContactSpot,
     Vec3 InterceptSpot,
     IReadOnlyList<AgentIntent> Intents,
-    DecisionTrace Trace);
+    DecisionTrace Trace,
+    bool IsFreeBall = false,
+    ShotResult? FreeBallShot = null,
+    int SelectedAttackerIndex = -1);
 
 /// <summary>
 /// Structured output emitted at Touch 3 (Attack contact), capturing the solved spike/tool/tip/free-ball shot,
@@ -174,7 +177,8 @@ public static class OffenseDecision
         DumpToolTuning? dumpTuning = null,
         BlockTuning? blockTuning = null,
         RigConfig? rigConfig = null,
-        StatScalingConfig? scaling = null)
+        StatScalingConfig? scaling = null,
+        HumanOffenseOverride? humanOverride = null)
     {
         var mCfg = matchTuning ?? MatchTuning.Default;
         var tCfg = tempoTuning ?? TempoLadderTuning.Default;
@@ -186,6 +190,22 @@ public static class OffenseDecision
         var trace = new DecisionTrace("SET_EXECUTION", snapshot.ActiveSide);
         int safeSetterIdx = System.Math.Clamp(setterIndex, 0, snapshot.ActiveAgents.Count - 1);
         int safeAttackerIdx = System.Math.Clamp(attackerIndex, 0, snapshot.ActiveAgents.Count - 1);
+        bool humanPickedAttacker = humanOverride.HasValue
+            && humanOverride.Value.PreferredAttackerIndex.HasValue
+            && humanOverride.Value.PreferredAttackerIndex.Value >= 0
+            && humanOverride.Value.PreferredAttackerIndex.Value < snapshot.ActiveAgents.Count
+            && humanOverride.Value.PreferredAttackerIndex.Value != safeSetterIdx;
+        if (humanPickedAttacker)
+        {
+            safeAttackerIdx = humanOverride!.Value.PreferredAttackerIndex!.Value;
+            var picked = snapshot.ActiveAgents[safeAttackerIdx];
+            if (!picked.IsFrontRow)
+                plannedTempo = AttackTempo.BackRowPipe;
+            else if (picked.LiveDef.Role == Role.MiddleBlocker)
+                plannedTempo = AttackTempo.FirstQuick;
+            else if (plannedTempo is AttackTempo.MinusTempo or AttackTempo.FirstQuick or AttackTempo.Slide or AttackTempo.BackRowPipe)
+                plannedTempo = AttackTempo.ThirdHigh;
+        }
         var setterAgent = snapshot.ActiveAgents[safeSetterIdx];
         var attackerAgent = snapshot.ActiveAgents[safeAttackerIdx];
 
@@ -201,17 +221,31 @@ public static class OffenseDecision
             "SetContext",
             $"Setter={setterAgent.LiveDef.Name} ({(setterAgent.IsFrontRow ? "Front" : "Back")}) {(inSystem ? "In-System" : "Out-of-System")} | {oppBlockerPositions.Count} front blocker(s) | BallY={snapshot.BallPosition.Y:0.00}m");
 
-        var dumpDecision = RallyBrain.EvaluateSetterDump(
-            attackingTeam: snapshot.ActiveTeam,
-            setterIndex: safeSetterIdx,
-            setterPos: setterAgent.Position,
-            setterIsFrontRow: setterAgent.IsFrontRow,
-            inSystem: inSystem,
-            ballPos: snapshot.BallPosition,
-            oppBlockerPositions: oppBlockerPositions,
-            court: court,
-            rng: rng,
-            dumpTuning: dCfg);
+        SetterDumpDecision dumpDecision;
+        if (humanOverride.HasValue && humanOverride.Value.ForceSetterDump)
+        {
+            float oppSign = -(int)snapshot.ActiveSide;
+            var dumpTarget = new Vec3(-setterAgent.Position.X * 0.5f, 0f, oppSign * court.AttackLineDistance * 0.72f);
+            dumpDecision = new SetterDumpDecision(true, dumpTarget, 1.0f, "HUMAN SETTER DUMP");
+        }
+        else if (humanPickedAttacker)
+        {
+            dumpDecision = new SetterDumpDecision(false, Vec3.Zero, 0f, "HUMAN SPIKER CALL");
+        }
+        else
+        {
+            dumpDecision = RallyBrain.EvaluateSetterDump(
+                attackingTeam: snapshot.ActiveTeam,
+                setterIndex: safeSetterIdx,
+                setterPos: setterAgent.Position,
+                setterIsFrontRow: setterAgent.IsFrontRow,
+                inSystem: inSystem,
+                ballPos: snapshot.BallPosition,
+                oppBlockerPositions: oppBlockerPositions,
+                court: court,
+                rng: rng,
+                dumpTuning: dCfg);
+        }
 
         if (dumpDecision.ShouldDump)
         {
@@ -262,34 +296,213 @@ public static class OffenseDecision
                 Trace: trace);
         }
 
+        int selectedAttackerIdx = safeAttackerIdx;
+        AttackTempo effectiveTempo = plannedTempo;
+        float? contactHeightOverride = null;
+
+        float setterLiveWit = setterAgent.LiveDef.Stats.Wit;
+        bool positiveWitRead = setterLiveWit >= sCfg.SetterWitPositiveThreshold;
+
+        static float EstimateExpectedApproachMomentum(AgentSnapshot cand, Vec3? targetSpotXZ = null)
+        {
+            if (targetSpotXZ.HasValue)
+            {
+                float rdx = targetSpotXZ.Value.X - cand.Position.X;
+                float rdz = targetSpotXZ.Value.Z - cand.Position.Z;
+                float runwayDist = MathF.Sqrt(rdx * rdx + rdz * rdz);
+                float runwayCap = System.Math.Clamp(runwayDist / 3.0f, 0f, 0.72f);
+                return MathF.Max(cand.CurrentApproachMomentum01, runwayCap);
+            }
+            return MathF.Max(cand.CurrentApproachMomentum01, cand.IsFrontRow ? 0.55f : 0.65f);
+        }
+
+        static (bool Viable, float StrikeApexY, float Score) EvalSpiker(
+            AgentSnapshot cand,
+            CourtSpec c,
+            StatScalingConfig sc,
+            Vec3? targetSpotXZ = null)
+        {
+            var rig = cand.RigConfig ?? RigConfig.FromBodyProfile(cand.LiveDef.EffectiveBody, sc);
+            float mom = EstimateExpectedApproachMomentum(cand, targetSpotXZ);
+            float apexY = JumpController.ComputeStrikeApexY(cand.Profile, rig, mom);
+            float clearance = apexY - (c.NetHeight + c.BallRadius);
+            bool viable = clearance >= sc.SetterAttackerMinClearanceOverNetMeters
+                && cand.LiveDef.Stats.StaminaRatio >= sc.SetterAttackerMinStaminaRatio
+                && cand.RecoveryRemainingSec <= 0.15f;
+            float score = clearance + cand.LiveDef.Stats.StaminaRatio * 0.5f + (cand.IsFrontRow ? 0.25f : 0f);
+            return (viable, apexY, score);
+        }
+
+        var plannedSpotHint = ResolvePlannedAttackSpotXZ(
+            snapshot, setterAgent, safeAttackerIdx, attackerAgent, effectiveTempo, plannedZone, offensePlan, court);
+        var plannedEval = EvalSpiker(attackerAgent, court, sCfg, plannedSpotHint);
+        if (positiveWitRead && !humanPickedAttacker)
+        {
+            if (!plannedEval.Viable)
+            {
+                int bestIdx = -1;
+                float bestScore = float.NegativeInfinity;
+                for (int i = 0; i < snapshot.ActiveAgents.Count; i++)
+                {
+                    if (i == safeSetterIdx || i == safeAttackerIdx)
+                        continue;
+                    var ev = EvalSpiker(snapshot.ActiveAgents[i], court, sCfg);
+                    if (ev.Viable && ev.Score > bestScore)
+                    {
+                        bestScore = ev.Score;
+                        bestIdx = i;
+                    }
+                }
+
+                if (bestIdx >= 0)
+                {
+                    selectedAttackerIdx = bestIdx;
+                    attackerAgent = snapshot.ActiveAgents[bestIdx];
+                    if (!attackerAgent.IsFrontRow)
+                        effectiveTempo = AttackTempo.BackRowPipe;
+                    else if (effectiveTempo is AttackTempo.MinusTempo or AttackTempo.FirstQuick or AttackTempo.Slide
+                        && attackerAgent.LiveDef.Role != Role.MiddleBlocker)
+                        effectiveTempo = AttackTempo.ThirdHigh;
+
+                    trace.Add(
+                        AiLayer.L3_Decision,
+                        "SetterWitRead",
+                        $"WIT+ SWITCH (Wit={setterLiveWit:0}) -> {attackerAgent.LiveDef.Name} ({effectiveTempo}) because planned spiker unavailable");
+                }
+                else if (setterAgent.IsFrontRow && MathF.Abs(snapshot.BallPosition.Z) <= court.AttackLineDistance)
+                {
+                    float oppSign = snapshot.ActiveSide == CourtSide.TeamA ? 1f : -1f;
+                    var dumpTarget = new Vec3(-setterAgent.Position.X * 0.5f, 0f, oppSign * court.AttackLineDistance * 0.72f);
+                    var forcedDump = new SetterDumpDecision(true, dumpTarget, 1.0f, "WIT+ DUMP fallback (no viable spiker)");
+                    var dumpShot = RallyBrain.ComputeSetterDumpShot(
+                        setter: setterAgent.LiveDef,
+                        ballPos: snapshot.BallPosition,
+                        targetSpot: dumpTarget,
+                        court: court,
+                        rng: rng,
+                        dumpTuning: dCfg,
+                        tuning: mCfg);
+                    float deceptionDelay = PerceptionLayer.ComputeSetterDumpDeception(setterAgent, snapshot.DefendingAgents, sCfg);
+                    trace.Add(
+                        AiLayer.L3_Decision,
+                        "SetterWitRead",
+                        $"WIT+ DUMP fallback (Wit={setterLiveWit:0}): no viable spiker -> dump to ({dumpTarget.X:0.00}, {dumpTarget.Z:0.00})");
+
+                    return new SetPhaseDecisionOutput(
+                        IsSetterDump: true,
+                        DumpDecision: forcedDump,
+                        DumpShot: dumpShot,
+                        DumpDeceptionDelaySec: deceptionDelay,
+                        SetPlan: null,
+                        SetReadDelaySec: 0f,
+                        AttackerTimingErrorSec: 0f,
+                        TargetContactSpot: dumpTarget,
+                        InterceptSpot: dumpTarget,
+                        Intents: new[]
+                        {
+                            new AgentIntent(
+                                PlayerIndex: safeSetterIdx,
+                                Side: snapshot.ActiveSide,
+                                Kind: AgentIntentKind.Hold,
+                                TargetSpot: setterAgent.Position with { Y = 0f },
+                                CalloutTag: "DUMP!")
+                        },
+                        Trace: trace,
+                        SelectedAttackerIndex: safeSetterIdx);
+                }
+                else
+                {
+                    var freeShot = RallyBrain.ComputeFreeBall(setterAgent.LiveDef, snapshot.BallPosition, snapshot.ActiveSide, court, rng, mCfg);
+                    trace.Add(
+                        AiLayer.L3_Decision,
+                        "SetterWitRead",
+                        $"WIT+ FREEBALL fallback (Wit={setterLiveWit:0}): no viable spiker -> safe freeball over net");
+
+                    return new SetPhaseDecisionOutput(
+                        IsSetterDump: false,
+                        DumpDecision: dumpDecision,
+                        DumpShot: null,
+                        DumpDeceptionDelaySec: 0f,
+                        SetPlan: null,
+                        SetReadDelaySec: 0f,
+                        AttackerTimingErrorSec: 0f,
+                        TargetContactSpot: freeShot.AimPoint,
+                        InterceptSpot: freeShot.AimPoint with { Y = 0f },
+                        Intents: new[]
+                        {
+                            new AgentIntent(
+                                PlayerIndex: safeSetterIdx,
+                                Side: snapshot.ActiveSide,
+                                Kind: AgentIntentKind.Hold,
+                                TargetSpot: setterAgent.Position with { Y = 0f },
+                                CalloutTag: "FREE!")
+                        },
+                        Trace: trace,
+                        IsFreeBall: true,
+                        FreeBallShot: freeShot,
+                        SelectedAttackerIndex: safeSetterIdx);
+                }
+            }
+        }
+        else
+        {
+            // Negative Wit path: misreads tired spiker's jump height toward fresh stats and sticks with planned target.
+            var atkRig = attackerAgent.RigConfig ?? RigConfig.FromBodyProfile(attackerAgent.LiveDef.EffectiveBody, sCfg);
+            var freshProf = (attackerAgent.LiveDef.Stats with { StaminaRatio = 1.0f }).ToPhysicalProfile(sCfg, attackerAgent.LiveDef.EffectiveBody);
+            float expectedMom = EstimateExpectedApproachMomentum(attackerAgent, plannedSpotHint);
+            float freshApexY = JumpController.ComputeStrikeApexY(freshProf, atkRig, expectedMom);
+            float witDeficit01 = System.Math.Clamp(
+                (sCfg.SetterWitPositiveThreshold - setterLiveWit) / MathF.Max(1f, sCfg.SetterWitPositiveThreshold - PlayerStats.MinStat),
+                0f, 1f);
+            float perceivedApexY = plannedEval.StrikeApexY
+                + (freshApexY - plannedEval.StrikeApexY) * (sCfg.SetterFatigueReadErrorScale * witDeficit01);
+            contactHeightOverride = perceivedApexY - court.BallRadius;
+
+            if (!plannedEval.Viable || freshApexY - plannedEval.StrikeApexY > 0.02f)
+            {
+                trace.Add(
+                    AiLayer.L3_Decision,
+                    "SetterWitRead",
+                    $"WIT- MISREAD (Wit={setterLiveWit:0}): forced set to {attackerAgent.LiveDef.Name} at {perceivedApexY:0.00}m vs live {plannedEval.StrikeApexY:0.00}m");
+            }
+        }
+
+        var attackerRig = attackerAgent.RigConfig ?? RigConfig.FromBodyProfile(attackerAgent.LiveDef.EffectiveBody, sCfg);
+
         Vec3 attackSpotXZ = ResolvePlannedAttackSpotXZ(
             snapshot,
             setterAgent,
-            safeAttackerIdx,
+            selectedAttackerIdx,
             attackerAgent,
-            plannedTempo,
+            effectiveTempo,
             plannedZone,
-            offensePlan,
+            selectedAttackerIdx == safeAttackerIdx ? offensePlan : null,
             court);
+        float attackerExpectedMom = EstimateExpectedApproachMomentum(attackerAgent, attackSpotXZ);
 
         var setPlan = RallyBrain.ComputeTempoSet(
             setter: setterAgent.LiveDef,
             attacker: attackerAgent.LiveDef,
             ballPos: snapshot.BallPosition,
             attackSpotXZ: attackSpotXZ,
-            tempo: plannedTempo,
+            tempo: effectiveTempo,
             zone: plannedZone,
             direction: plannedDir,
             court: court,
             rng: rng,
             tuning: mCfg,
-            tempoTuning: tCfg);
+            tempoTuning: tCfg,
+            attackerRigConfig: attackerRig,
+            scaling: sCfg,
+            expectedApproachMomentum01: attackerExpectedMom,
+            contactHeightOverride: contactHeightOverride);
 
         float g = MathF.Max(0.01f, court.Gravity);
         Vec3 actualVel = setPlan.Shot.ActualVelocity;
         float setApexY = snapshot.BallPosition.Y + (actualVel.Y > 0f ? (actualVel.Y * actualVel.Y) / (2f * g) : 0f);
-        float strikeApexY = JumpController.ComputeStrikeApexY(attackerAgent.Profile, rCfg, 0.85f);
-        float targetContactY = System.Math.Min(strikeApexY, setApexY);
+        float strikeApexY = JumpController.ComputeStrikeApexY(attackerAgent.Profile, attackerRig, attackerExpectedMom);
+        float comfortableStrikeY = MathF.Max(court.BallRadius * 2f, strikeApexY - court.BallRadius - sCfg.SetterStrikeComfortMarginMeters);
+        float targetContactY = System.Math.Min(comfortableStrikeY, setApexY);
 
         var landingPred = BallTrajectory.PredictLanding(snapshot.BallPosition, actualVel, targetContactY, g);
         Vec3 targetContactSpot;
@@ -304,12 +517,12 @@ public static class OffenseDecision
         }
 
         var interceptSpot = new Vec3(targetContactSpot.X, 0f, targetContactSpot.Z);
-        float timingErrorSec = JumpController.SampleSetTimingError(attackerAgent.LiveDef.Stats, plannedTempo, rng, sCfg);
+        float timingErrorSec = JumpController.SampleSetTimingError(attackerAgent.LiveDef.Stats, effectiveTempo, rng, sCfg);
         float setReadDelaySec = PerceptionLayer.ComputeSetReadDelay(setterAgent, snapshot.DefendingAgents, sCfg);
 
         var coverageMap = BlockBrain.PlanCoverage(
             attackingTeam: snapshot.ActiveTeam,
-            attackerIndex: safeAttackerIdx,
+            attackerIndex: selectedAttackerIdx,
             attackSpot: interceptSpot,
             court: court,
             tuning: bCfg);
@@ -317,11 +530,11 @@ public static class OffenseDecision
         var intents = new List<AgentIntent>(coverageMap.Count + 1)
         {
             new(
-                PlayerIndex: safeAttackerIdx,
+                PlayerIndex: selectedAttackerIdx,
                 Side: snapshot.ActiveSide,
                 Kind: AgentIntentKind.MoveTo,
                 TargetSpot: interceptSpot,
-                IsCurvedApproach: plannedTempo == AttackTempo.Slide)
+                IsCurvedApproach: effectiveTempo == AttackTempo.Slide)
         };
 
         foreach (var kvp in coverageMap)
@@ -340,7 +553,7 @@ public static class OffenseDecision
         trace.Add(
             AiLayer.L3_Decision,
             "TempoSet",
-            $"{plannedTempo} (Zone={plannedZone}, {plannedDir}) -> {attackerAgent.LiveDef.Name}{decoyNote} | Flight={setPlan.EstimatedFlightSec:0.00}s, ReadDelay={setReadDelaySec:0.00}s");
+            $"{effectiveTempo} (Zone={plannedZone}, {plannedDir}) -> {attackerAgent.LiveDef.Name}{decoyNote} | Flight={setPlan.EstimatedFlightSec:0.00}s, ReadDelay={setReadDelaySec:0.00}s");
         trace.Add(
             AiLayer.L2_Movement,
             "InterceptAndCoverage",
@@ -357,7 +570,8 @@ public static class OffenseDecision
             TargetContactSpot: targetContactSpot,
             InterceptSpot: interceptSpot,
             Intents: intents,
-            Trace: trace);
+            Trace: trace,
+            SelectedAttackerIndex: selectedAttackerIdx);
     }
 
     /// <summary>
@@ -377,7 +591,8 @@ public static class OffenseDecision
         Random rng,
         MatchTuning? matchTuning = null,
         BlockTuning? blockTuning = null,
-        DumpToolTuning? dumpTuning = null)
+        DumpToolTuning? dumpTuning = null,
+        HumanOffenseOverride? humanOverride = null)
     {
         var mCfg = matchTuning ?? MatchTuning.Default;
         var bCfg = blockTuning ?? BlockTuning.Default;
@@ -452,13 +667,16 @@ public static class OffenseDecision
             blockTuning: bCfg,
             dumpTuning: dCfg);
 
+        bool hasHumanSpikeSpot = humanOverride.HasValue && humanOverride.Value.PreferredSpikeSpotXZ.HasValue;
         bool coachOverride = snapshot.ActiveOrders.SpikeAim != SpikeAimOrder.Auto;
         SpikeAimOrder effectiveAim = coachOverride ? snapshot.ActiveOrders.SpikeAim : policy.ChosenAction.Aim;
-        ToolAimDecision? toolAim = coachOverride ? null : policy.ChosenAction.ToolAim;
+        ToolAimDecision? toolAim = (coachOverride || hasHumanSpikeSpot) ? null : policy.ChosenAction.ToolAim;
         bool isTool = toolAim.HasValue;
-        bool isTip = !isTool && effectiveAim == SpikeAimOrder.Tip;
+        bool isTip = !isTool && !hasHumanSpikeSpot && effectiveAim == SpikeAimOrder.Tip;
 
-        string rationale = ResolvePolicyRationale(policy, coachOverride, effectiveAim);
+        string rationale = hasHumanSpikeSpot
+            ? "HUMAN SPIKE TARGET"
+            : ResolvePolicyRationale(policy, coachOverride, effectiveAim);
         string top2Summary = FormatTopCandidates(policy.RankedCandidates, maxCount: 2);
         float momentum01 = attacker.TakeoffMomentum01;
 
@@ -477,6 +695,9 @@ public static class OffenseDecision
         else
         {
             var effectiveOrders = snapshot.ActiveOrders with { SpikeAim = effectiveAim };
+            Vec3? customAim = hasHumanSpikeSpot
+                ? HumanTacticalOverride.ClampToOpponentCourt(humanOverride!.Value.PreferredSpikeSpotXZ!.Value, snapshot.ActiveSide, court)
+                : null;
             shot = RallyBrain.ComputeSpike(
                 attacker: attacker.LiveDef,
                 contactPos: ballPos,
@@ -486,7 +707,8 @@ public static class OffenseDecision
                 tuning: mCfg,
                 orders: effectiveOrders,
                 blockerPositions: blockerPositions,
-                approachMomentum01: momentum01);
+                approachMomentum01: momentum01,
+                customAimSpot: customAim);
         }
 
         string hitTag = BuildHitTag(isTool, isTip, plannedTempo, plannedZone, lastAttackWasBackSet, effectiveAim);
